@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>Clikey</AssemblyName>
+    <RootNamespace>Clikey.App</RootNamespace>
+    <Version>1.0.0</Version>
+    <Product>Clikey</Product>
+    <Description>Windows 原生键鼠使用统计与键盘热力图</Description>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>Assets\Clikey.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\Clikey.ico" />
+    <Resource Include="Assets\ClikeyPaused.ico" />
+    <Resource Include="Assets\Clikey.png" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Clikey.Core\Clikey.Core.csproj" />
+  </ItemGroup>
+</Project>

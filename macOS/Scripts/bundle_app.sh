@@ -71,6 +71,7 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
 EOF
 
 echo "==> 3. 生成应用图标 AppIcon.icns..."
+SHARED_LOGO_PNG="${ROOT_DIR}/../assets/logo/clikey-logo.png"
 ICON_SCRIPT="${ROOT_DIR}/build/.gen_icon.swift"
 cat > "$ICON_SCRIPT" <<'SWIFT'
 import CoreGraphics
@@ -80,6 +81,15 @@ import ImageIO
 import UniformTypeIdentifiers
 
 let outIcnsURL = URL(fileURLWithPath: CommandLine.arguments[1])
+let sharedLogoPath = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : ""
+let sharedMasterImage: CGImage? = {
+    guard !sharedLogoPath.isEmpty,
+          FileManager.default.fileExists(atPath: sharedLogoPath),
+          let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: sharedLogoPath) as CFURL, nil) else {
+        return nil
+    }
+    return CGImageSourceCreateImageAtIndex(src, 0, nil)
+}()
 // 标准 Apple ICNS PNG 块映射（Finder/Dock/Spotlight 全尺寸支持）
 let entries: [(fourCC: String, px: Int)] = [
     ("icp4", 16),   // 16x16
@@ -114,56 +124,58 @@ func renderPNG(px: Int) -> Data? {
 
     ctx.setAllowsAntialiasing(true)
     ctx.setShouldAntialias(true)
+    ctx.interpolationQuality = .high
 
-    // 1. 圆角渐变底座（暖橙 -> 炽红）
-    let margin = s * 0.08
-    let bgRect = CGRect(x: margin, y: margin, width: s - margin * 2, height: s - margin * 2)
-    let bgPath = roundedRectPath(bgRect, radius: s * 0.21)
-    ctx.saveGState()
-    ctx.addPath(bgPath)
-    ctx.clip()
-    let colors = [
-        CGColor(colorSpace: colorSpace, components: [1.0, 0.56, 0.18, 1.0])!,
-        CGColor(colorSpace: colorSpace, components: [0.88, 0.20, 0.24, 1.0])!
-    ] as CFArray
-    if let gradient = CGGradient(colorsSpace: colorSpace, colors: colors, locations: [0.0, 1.0]) {
-        ctx.drawLinearGradient(
-            gradient,
-            start: CGPoint(x: margin, y: s - margin),
-            end: CGPoint(x: s - margin, y: margin),
-            options: []
-        )
+    if let master = sharedMasterImage {
+        ctx.draw(master, in: CGRect(x: 0, y: 0, width: s, height: s))
+    } else {
+        // 回退矢量绘制
+        let margin = s * 0.08
+        let bgRect = CGRect(x: margin, y: margin, width: s - margin * 2, height: s - margin * 2)
+        let bgPath = roundedRectPath(bgRect, radius: s * 0.21)
+        ctx.saveGState()
+        ctx.addPath(bgPath)
+        ctx.clip()
+        let colors = [
+            CGColor(colorSpace: colorSpace, components: [1.0, 0.56, 0.18, 1.0])!,
+            CGColor(colorSpace: colorSpace, components: [0.88, 0.20, 0.24, 1.0])!
+        ] as CFArray
+        if let gradient = CGGradient(colorsSpace: colorSpace, colors: colors, locations: [0.0, 1.0]) {
+            ctx.drawLinearGradient(
+                gradient,
+                start: CGPoint(x: margin, y: s - margin),
+                end: CGPoint(x: s - margin, y: margin),
+                options: []
+            )
+        }
+        ctx.restoreGState()
+
+        let keyMargin = s * 0.21
+        let keyRect = CGRect(x: keyMargin, y: keyMargin - s * 0.01, width: s - keyMargin * 2, height: s - keyMargin * 2)
+        ctx.addPath(roundedRectPath(keyRect, radius: s * 0.12))
+        ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 0.96])!)
+        ctx.fillPath()
+
+        let innerMargin = s * 0.265
+        let innerRect = CGRect(x: innerMargin, y: innerMargin + s * 0.015, width: s - innerMargin * 2, height: s - innerMargin * 2)
+        ctx.addPath(roundedRectPath(innerRect, radius: s * 0.085))
+        ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [1.0, 0.95, 0.90, 1.0])!)
+        ctx.fillPath()
+
+        let font = CTFontCreateWithName("HelveticaNeue-Bold" as CFString, s * 0.36, nil)
+        let textColor = CGColor(colorSpace: colorSpace, components: [0.88, 0.24, 0.18, 1.0])!
+        let attrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): textColor
+        ]
+        let attrStr = NSAttributedString(string: "C", attributes: attrs)
+        let line = CTLineCreateWithAttributedString(attrStr)
+        let bounds = CTLineGetBoundsWithOptions(line, [.useOpticalBounds])
+        let textX = (s - bounds.width) / 2.0 - bounds.origin.x
+        let textY = (s - bounds.height) / 2.0 - bounds.origin.y + s * 0.015
+        ctx.textPosition = CGPoint(x: textX, y: textY)
+        CTLineDraw(line, ctx)
     }
-    ctx.restoreGState()
-
-    // 2. 立体键帽主体
-    let keyMargin = s * 0.21
-    let keyRect = CGRect(x: keyMargin, y: keyMargin - s * 0.01, width: s - keyMargin * 2, height: s - keyMargin * 2)
-    ctx.addPath(roundedRectPath(keyRect, radius: s * 0.12))
-    ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 0.96])!)
-    ctx.fillPath()
-
-    // 3. 键帽内凹面
-    let innerMargin = s * 0.265
-    let innerRect = CGRect(x: innerMargin, y: innerMargin + s * 0.015, width: s - innerMargin * 2, height: s - innerMargin * 2)
-    ctx.addPath(roundedRectPath(innerRect, radius: s * 0.085))
-    ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [1.0, 0.95, 0.90, 1.0])!)
-    ctx.fillPath()
-
-    // 4. 居中绘制字母 C
-    let font = CTFontCreateWithName("HelveticaNeue-Bold" as CFString, s * 0.36, nil)
-    let textColor = CGColor(colorSpace: colorSpace, components: [0.88, 0.24, 0.18, 1.0])!
-    let attrs: [NSAttributedString.Key: Any] = [
-        NSAttributedString.Key(kCTFontAttributeName as String): font,
-        NSAttributedString.Key(kCTForegroundColorAttributeName as String): textColor
-    ]
-    let attrStr = NSAttributedString(string: "C", attributes: attrs)
-    let line = CTLineCreateWithAttributedString(attrStr)
-    let bounds = CTLineGetBoundsWithOptions(line, [.useOpticalBounds])
-    let textX = (s - bounds.width) / 2.0 - bounds.origin.x
-    let textY = (s - bounds.height) / 2.0 - bounds.origin.y + s * 0.015
-    ctx.textPosition = CGPoint(x: textX, y: textY)
-    CTLineDraw(line, ctx)
 
     guard let cgImage = ctx.makeImage() else { return nil }
     let data = NSMutableData()
@@ -197,7 +209,7 @@ icns.append(body)
 try icns.write(to: outIcnsURL)
 SWIFT
 
-swift -module-cache-path "${CLANG_MODULE_CACHE_PATH:-/tmp/clikey-module-cache}" "$ICON_SCRIPT" "${RESOURCES_DIR}/AppIcon.icns"
+swift -module-cache-path "${CLANG_MODULE_CACHE_PATH:-/tmp/clikey-module-cache}" "$ICON_SCRIPT" "${RESOURCES_DIR}/AppIcon.icns" "$SHARED_LOGO_PNG"
 rm -f "$ICON_SCRIPT"
 
 echo "==> 4. 代码签名..."

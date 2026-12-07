@@ -6,8 +6,17 @@ DerivedData/
 *.xcodeproj/
 *.xcworkspace/
 
-# macOS system & local files
+# .NET / Windows build artifacts
+**/bin/
+**/obj/
+**/publish/
+.vs/
+*.user
+*.suo
+
+# OS & editor files
 .DS_Store
+Thumbs.db
 *.swp
 *.swo
 *~

@@ -1,0 +1,76 @@
+<UserControl x:Class="Clikey.App.Controls.HourlyChartControl"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             SnapsToDevicePixels="True">
+    <Border x:Name="CardRoot" CornerRadius="18" BorderThickness="1" Padding="20">
+        <StackPanel>
+            <!-- 顶栏：标题 + 悬停时段浮岛 + 粒度切换/返回全部 -->
+            <Grid Margin="0,0,0,14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border x:Name="IconBadge" Width="34" Height="34" CornerRadius="10" Margin="0,0,10,0">
+                        <TextBlock x:Name="IconGlyph" Text="📊" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock x:Name="TitleText" Text="活跃时段分布" FontSize="15" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="SubtitleText" Text="移动鼠标至柱体上方可查看精确时段数据" FontSize="11.5" Margin="0,1,0,0"/>
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- 悬停浮岛 -->
+                <Border x:Name="HoverPill" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
+                        Margin="10,0,10,0" Padding="12,5" CornerRadius="14" BorderThickness="1" Visibility="Collapsed">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock x:Name="HoverTimeText" FontFamily="Consolas" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,10,0"/>
+                        <Ellipse x:Name="HoverKbDot" Width="6" Height="6" Margin="0,0,4,0"/>
+                        <TextBlock x:Name="HoverKbText" FontSize="11.5" FontWeight="Medium" Margin="0,0,10,0"/>
+                        <StackPanel x:Name="HoverMouseGroup" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse x:Name="HoverMouseDot" Width="6" Height="6" Margin="0,0,4,0"/>
+                            <TextBlock x:Name="HoverMouseText" FontSize="11.5" FontWeight="Medium"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 右侧：图例 + 粒度切换或返回全部 -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <StackPanel x:Name="LegendPanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+                        <Ellipse x:Name="LegendKbDot" Width="7" Height="7" Margin="0,0,4,0"/>
+                        <TextBlock x:Name="LegendKbLabel" Text="键盘" FontSize="11.5" Margin="0,0,10,0"/>
+                        <StackPanel x:Name="LegendMouseGroup" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse x:Name="LegendMouseDot" Width="7" Height="7" Margin="0,0,4,0"/>
+                            <TextBlock x:Name="LegendMouseLabel" Text="鼠标" FontSize="11.5"/>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <Button x:Name="BackToAllBtn" Content="↩ 返回全部" Click="BackToAllBtn_Click" Cursor="Hand"
+                            Visibility="Collapsed" BorderThickness="0"/>
+
+                    <Border x:Name="GranularityPill" CornerRadius="14" Padding="3" BorderThickness="1">
+                        <StackPanel Orientation="Horizontal">
+                            <Button x:Name="HourlyBtn" Content="按小时" Click="HourlyBtn_Click" Cursor="Hand" BorderThickness="0"/>
+                            <Button x:Name="HalfHourlyBtn" Content="按半小时" Click="HalfHourlyBtn_Click" Cursor="Hand" BorderThickness="0"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Grid>
+
+            <!-- 空态占位 -->
+            <StackPanel x:Name="EmptyStatePanel" Height="185" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Collapsed">
+                <TextBlock Text="📈" FontSize="26" HorizontalAlignment="Center" Margin="0,36,0,6" Opacity="0.5"/>
+                <TextBlock x:Name="EmptyTitleText" Text="该范围暂无时段统计数据" FontSize="13.5" HorizontalAlignment="Center"/>
+                <TextBlock x:Name="EmptySubText" Text="敲击键盘或点击鼠标后将自动累计并实时呈现" FontSize="11.5" Margin="0,4,0,0" HorizontalAlignment="Center"/>
+            </StackPanel>
+
+            <!-- 矢量柱状图画布 -->
+            <Canvas x:Name="ChartCanvas" Height="210" Background="Transparent"
+                    SizeChanged="ChartCanvas_SizeChanged"
+                    MouseMove="ChartCanvas_MouseMove"
+                    MouseLeave="ChartCanvas_MouseLeave"/>
+        </StackPanel>
+    </Border>
+</UserControl>

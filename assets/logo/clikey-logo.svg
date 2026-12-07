@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="alabasterBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FCFDFE"/>
+      <stop offset="100%" stop-color="#E9EDF3"/>
+    </linearGradient>
+    <linearGradient id="keyBase" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#293042"/>
+      <stop offset="100%" stop-color="#171C29"/>
+    </linearGradient>
+    <linearGradient id="keyTop" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#3D475C"/>
+      <stop offset="100%" stop-color="#293042"/>
+    </linearGradient>
+    <linearGradient id="emberPtr" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#FF8029"/>
+      <stop offset="100%" stop-color="#EB3347"/>
+    </linearGradient>
+    <mask id="ptrCutout">
+      <rect width="1024" height="1024" fill="white"/>
+      <path d="M 559 553 L 632 833 L 702 737 L 836 710 Z"
+            fill="black" stroke="black" stroke-width="96" stroke-linejoin="round"/>
+    </mask>
+    <filter id="ptrShadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="16" stdDeviation="16" flood-color="#D9331F" flood-opacity="0.22"/>
+    </filter>
+  </defs>
+
+  <!-- Alabaster Squircle Base -->
+  <rect x="44" y="44" width="936" height="936" rx="224" fill="url(#alabasterBg)" stroke="#C2CCE0" stroke-width="4"/>
+
+  <!-- Minimalist Slate-Ink Keycap with Negative-Space Cutout -->
+  <g mask="url(#ptrCutout)">
+    <rect x="208" y="208" width="522" height="522" rx="80" fill="url(#keyBase)"/>
+    <rect x="265" y="253" width="408" height="387" rx="54" fill="url(#keyTop)"/>
+  </g>
+
+  <!-- Vibrant Ember-Orange Minimalist Pointer -->
+  <path d="M 559 553 L 632 833 L 702 737 L 836 710 Z"
+        fill="url(#emberPtr)" stroke="url(#emberPtr)" stroke-width="20" stroke-linejoin="round"
+        filter="url(#ptrShadow)"/>
+</svg>
