@@ -1,11 +1,10 @@
 import SwiftUI
 
-/// Clikey 主统计仪表盘（流畅液态玻璃 + 零抖动顶部切换）
+/// Clikey 主统计仪表盘（固定顶栏 + 独立滚动区 + 值类型子视图隔离，确保丝滑 120fps）
 struct DashboardView: View {
     @Bindable var appState: AppState
     @State private var showingSettingsSheet = false
     @State private var showingCalendarPopover = false
-    @Namespace private var scopeNamespace
     @Environment(\.colorScheme) private var colorScheme
 
     private var palette: HeatmapPalette {
@@ -13,90 +12,106 @@ struct DashboardView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            // 1. 底层通透毛玻璃 + 柔和环境氛围光
+        ZStack {
             AmbientGlassBackdrop(palette: palette)
 
-            // 2. 主滚动内容区
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // 固定高度的日期 / 范围副栏（切换单日/周/月时页面零跳动）
-                    scopeSubtitleBar
+            VStack(spacing: 0) {
+                // 1. 顶部固定控制栏（不与 ScrollView 叠层重合成）
+                topToolbar
 
-                    if appState.monitorState == .permissionRequired {
-                        permissionBanner
-                    }
+                Divider()
+                    .opacity(colorScheme == .dark ? 0.25 : 0.45)
 
-                    if let banner = appState.statusBannerMessage {
-                        HStack(spacing: 8) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                            Text(banner)
-                                .font(.subheadline.weight(.medium))
-                            Spacer()
+                // 2. 独立滚动内容区
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        scopeSubtitleBar
+
+                        if appState.monitorState == .permissionRequired {
+                            permissionBanner
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .liquidGlassCapsule(tint: .green.opacity(0.24))
-                    }
 
-                    // 顶部 KPI 概览卡片
-                    kpiCardsRow
+                        if let banner = appState.statusBannerMessage {
+                            HStack(spacing: 8) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(.green)
+                                Text(banner)
+                                    .font(.subheadline.weight(.medium))
+                                Spacer()
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .liquidGlassCapsule(tint: .green.opacity(0.24))
+                        }
 
-                    // 视觉主角：实体键盘热力图
-                    KeyboardHeatmapView(
-                        summary: appState.displayedSummary,
-                        scaleMode: $appState.heatmapScaleMode,
-                        palette: $appState.heatmapPalette,
-                        selectedKeyCode: $appState.selectedKeyCode
-                    )
-
-                    // 分时段活跃分布图
-                    HourlyChartView(
-                        summary: appState.displayedSummary,
-                        granularity: $appState.timeGranularity,
-                        palette: palette,
-                        selectedKeyCode: $appState.selectedKeyCode
-                    )
-
-                    // 下方双栏：Top 10 按键排行 + 鼠标使用统计
-                    HStack(alignment: .top, spacing: 18) {
-                        topKeysCard
-                            .frame(maxWidth: .infinity)
-
-                        MouseStatsView(
+                        // 顶部 KPI 卡片行（仅在 summary / palette / trackMouseDistance 变化时重绘）
+                        KpiCardsRowView(
                             summary: appState.displayedSummary,
                             palette: palette,
-                            trackMouseDistance: $appState.trackMouseDistance
+                            trackMouseDistance: appState.trackMouseDistance
                         )
-                        .frame(maxWidth: .infinity)
+                        .equatable()
+
+                        // 视觉主角：双层 Canvas 键盘热力图
+                        KeyboardHeatmapView(
+                            summary: appState.displayedSummary,
+                            scaleMode: $appState.heatmapScaleMode,
+                            palette: $appState.heatmapPalette,
+                            selectedKeyCode: $appState.selectedKeyCode
+                        )
+
+                        // 分时段活跃分布图（双层原生 Canvas）
+                        HourlyChartView(
+                            summary: appState.displayedSummary,
+                            granularity: $appState.timeGranularity,
+                            palette: palette,
+                            selectedKeyCode: $appState.selectedKeyCode
+                        )
+
+                        // 下方双栏：Top 10 按键排行 + 鼠标使用统计
+                        HStack(alignment: .top, spacing: 18) {
+                            TopKeysCardView(
+                                items: appState.displayedSummary.topKeys(limit: 10),
+                                palette: palette,
+                                selectedKeyCode: $appState.selectedKeyCode
+                            )
+                            .frame(maxWidth: .infinity)
+
+                            MouseStatsView(
+                                summary: appState.displayedSummary,
+                                palette: palette,
+                                trackMouseDistance: $appState.trackMouseDistance
+                            )
+                            .frame(maxWidth: .infinity)
+                        }
+
+                        footerPrivacyNote
                     }
-
-                    footerPrivacyNote
+                    .padding(.horizontal, 24)
+                    .padding(.top, 18)
+                    .padding(.bottom, 26)
                 }
-                .padding(.horizontal, 24)
-                .padding(.top, 72)
-                .padding(.bottom, 26)
             }
-
-            // 3. 悬浮在顶部的原生液态玻璃控制条（三段式严格居中，切换时零挤压抖动）
-            floatingGlassToolbar
         }
         .frame(minWidth: 980, minHeight: 720)
+        .onAppear {
+            appState.setDashboardVisible(true)
+        }
+        .onDisappear {
+            appState.setDashboardVisible(false)
+        }
         .sheet(isPresented: $showingSettingsSheet) {
             SettingsView(appState: appState)
                 .frame(width: 520, height: 500)
         }
     }
 
-    // MARK: - 悬浮液态玻璃顶栏（三段固定位置，丝滑滑块切换）
+    // MARK: - 顶部固定工具栏（交通灯留白 + 居中范围切换 + 快捷操作）
 
-    private var floatingGlassToolbar: some View {
+    private var topToolbar: some View {
         ZStack {
-            // 中间：绝对居中的范围切换胶囊，永远纹丝不动
             scopeSegmentedCapsule
 
-            // 左右两端：品牌胶囊 + 快捷操作按钮
             HStack {
                 HStack(spacing: 9) {
                     ZStack {
@@ -127,37 +142,35 @@ struct DashboardView: View {
 
                 Spacer()
 
-                LiquidGlassGroup(spacing: 8) {
-                    HStack(spacing: 8) {
-                        glassIconButton(
-                            systemName: appState.isPaused ? "play.fill" : "pause.fill",
-                            tint: appState.isPaused ? .yellow.opacity(0.28) : nil,
-                            help: appState.isPaused ? "恢复统计" : "暂停统计"
-                        ) {
-                            appState.togglePause()
-                        }
+                HStack(spacing: 8) {
+                    toolbarIconButton(
+                        systemName: appState.isPaused ? "play.fill" : "pause.fill",
+                        tint: appState.isPaused ? .yellow.opacity(0.28) : nil,
+                        help: appState.isPaused ? "恢复统计" : "暂停统计"
+                    ) {
+                        appState.togglePause()
+                    }
 
-                        glassIconButton(
-                            systemName: "arrow.triangle.2.circlepath",
-                            help: "立即将内存计数写入数据库并刷新"
-                        ) {
-                            Task { await appState.flushNow() }
-                        }
+                    toolbarIconButton(
+                        systemName: "arrow.triangle.2.circlepath",
+                        help: "立即将内存计数写入数据库并刷新"
+                    ) {
+                        Task { await appState.flushNow() }
+                    }
 
-                        glassIconButton(
-                            systemName: "gearshape.fill",
-                            help: "偏好设置与数据导出"
-                        ) {
-                            showingSettingsSheet = true
-                        }
+                    toolbarIconButton(
+                        systemName: "gearshape.fill",
+                        help: "偏好设置与数据导出"
+                    ) {
+                        showingSettingsSheet = true
                     }
                 }
             }
         }
-        .padding(.leading, 82)
+        .padding(.leading, 78)
         .padding(.trailing, 24)
-        .padding(.top, 14)
-        .padding(.bottom, 10)
+        .padding(.top, 12)
+        .padding(.bottom, 12)
     }
 
     private var scopeSegmentedCapsule: some View {
@@ -166,9 +179,7 @@ struct DashboardView: View {
                 let isSelected = appState.selectedScope == scope
                 Button {
                     guard appState.selectedScope != scope else { return }
-                    withAnimation(.snappy(duration: 0.22, extraBounce: 0.04)) {
-                        appState.selectedScope = scope
-                    }
+                    appState.selectedScope = scope
                 } label: {
                     Text(scope.rawValue)
                         .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
@@ -178,8 +189,7 @@ struct DashboardView: View {
                         .background {
                             if isSelected {
                                 Capsule()
-                                    .fill(colorScheme == .dark ? Color.white.opacity(0.20) : Color.white.opacity(0.92))
-                                    .matchedGeometryEffect(id: "scopeActivePill", in: scopeNamespace)
+                                    .fill(colorScheme == .dark ? Color.white.opacity(0.20) : Color.white.opacity(0.95))
                             }
                         }
                         .contentShape(Capsule())
@@ -191,7 +201,7 @@ struct DashboardView: View {
         .liquidGlassCapsule(interactive: true)
     }
 
-    // MARK: - 固定高度日期导航与范围摘要栏（切换单日/周/月零跳动，纯 SwiftUI 日历弹窗）
+    // MARK: - 固定高度日期导航与范围摘要栏
 
     private var scopeSubtitleBar: some View {
         HStack(spacing: 10) {
@@ -215,7 +225,7 @@ struct DashboardView: View {
                             Image(systemName: "calendar")
                                 .font(.caption)
                                 .foregroundStyle(palette.accentColor)
-                            Text(formattedSelectedDateTitle)
+                            Text(appState.scopeRangeDescription)
                                 .font(.subheadline.weight(.semibold))
                                 .monospacedDigit()
                         }
@@ -268,10 +278,10 @@ struct DashboardView: View {
                 .padding(.vertical, 3)
                 .background(
                     Capsule()
-                        .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.white.opacity(0.62))
+                        .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color(nsColor: .controlBackgroundColor))
                         .overlay(
                             Capsule()
-                                .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.78), lineWidth: 0.8)
+                                .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08), lineWidth: 0.8)
                         )
                 )
 
@@ -291,7 +301,7 @@ struct DashboardView: View {
                     Image(systemName: "calendar.badge.clock")
                         .font(.caption)
                         .foregroundStyle(palette.accentColor)
-                    Text(scopeRangeDescription)
+                    Text(appState.scopeRangeDescription)
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                 }
@@ -299,10 +309,10 @@ struct DashboardView: View {
                 .padding(.vertical, 6)
                 .background(
                     Capsule()
-                        .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.white.opacity(0.62))
+                        .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color(nsColor: .controlBackgroundColor))
                         .overlay(
                             Capsule()
-                                .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.78), lineWidth: 0.8)
+                                .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08), lineWidth: 0.8)
                         )
                 )
             }
@@ -316,31 +326,7 @@ struct DashboardView: View {
         .frame(height: 34)
     }
 
-    private var formattedSelectedDateTitle: String {
-        let day = DateSlotHelper.dayString(for: appState.selectedDate)
-        return appState.isSelectedDateToday ? "\(day) · 今天" : day
-    }
-
-    private var scopeRangeDescription: String {
-        switch appState.selectedScope {
-        case .singleDay:
-            return formattedSelectedDateTitle
-        case .last7Days:
-            let days = DateSlotHelper.dateStrings(lastDays: 7)
-            let start = days.last ?? ""
-            let end = days.first ?? ""
-            return "最近 7 天汇总 · \(start) 至 \(end)"
-        case .last30Days:
-            let days = DateSlotHelper.dateStrings(lastDays: 30)
-            let start = days.last ?? ""
-            let end = days.first ?? ""
-            return "最近 30 天汇总 · \(start) 至 \(end)"
-        case .allTime:
-            return "全部历史汇总 · 已记录 \(appState.availableDates.count) 天"
-        }
-    }
-
-    private func glassIconButton(
+    private func toolbarIconButton(
         systemName: String,
         tint: Color? = nil,
         help: String,
@@ -388,7 +374,7 @@ struct DashboardView: View {
         return "未运行"
     }
 
-    // MARK: - 权限引导玻璃横幅
+    // MARK: - 权限引导横幅
 
     private var permissionBanner: some View {
         HStack(spacing: 14) {
@@ -429,16 +415,56 @@ struct DashboardView: View {
         }
     }
 
-    // MARK: - 顶部 KPI 毛玻璃卡片行
+    // MARK: - 页脚隐私声明
 
-    private var kpiCardsRow: some View {
-        let s = appState.displayedSummary
-        let topKey = s.cachedTopKeys.first
+    private var footerPrivacyNote: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.shield.fill")
+                .foregroundStyle(.green)
+            Text("隐私承诺：Clikey 仅在本地 SQLite 按时段累加物理键位与鼠标次数，绝不记录输入顺序、明文或联网。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            if let flushed = appState.lastFlushDate {
+                Text("上次存盘 \(flushed.formatted(date: .omitted, time: .standard))")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(
+            Capsule()
+                .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color(nsColor: .controlBackgroundColor))
+                .overlay(
+                    Capsule()
+                        .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.08), lineWidth: 0.8)
+                )
+        )
+    }
+}
 
-        return HStack(spacing: 16) {
+// MARK: - 独立隔离子视图：KPI 概览卡片行
+
+private struct KpiCardsRowView: View, Equatable {
+    let summary: UsageSummary
+    let palette: HeatmapPalette
+    let trackMouseDistance: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    nonisolated static func == (lhs: KpiCardsRowView, rhs: KpiCardsRowView) -> Bool {
+        lhs.summary == rhs.summary &&
+        lhs.palette == rhs.palette &&
+        lhs.trackMouseDistance == rhs.trackMouseDistance
+    }
+
+    var body: some View {
+        let topKey = summary.cachedTopKeys.first
+
+        HStack(spacing: 16) {
             kpiCard(
                 title: "键盘敲击",
-                value: s.totalKeystrokes.formatted(),
+                value: summary.totalKeystrokes.formatted(),
                 subtitle: topKey.map { "最常按：\($0.displayName) (\($0.count.formatted()))" } ?? "等待敲击记录",
                 icon: "keyboard.fill",
                 tint: palette.accentColor
@@ -446,17 +472,17 @@ struct DashboardView: View {
 
             kpiCard(
                 title: "鼠标点击",
-                value: s.totalMouseClicks.formatted(),
-                subtitle: "左键 \(s.mouseLeftClicks.formatted()) · 右键 \(s.mouseRightClicks.formatted())",
+                value: summary.totalMouseClicks.formatted(),
+                subtitle: "左键 \(summary.mouseLeftClicks.formatted()) · 右键 \(summary.mouseRightClicks.formatted())",
                 icon: "computermouse.fill",
                 tint: palette.secondaryColor
             )
 
             kpiCard(
                 title: "滚轮 / 滚动",
-                value: s.mouseScrolls.formatted(),
-                subtitle: appState.trackMouseDistance
-                    ? String(format: "移动约 %.1f 米", s.estimatedMouseMeters)
+                value: summary.mouseScrolls.formatted(),
+                subtitle: trackMouseDistance
+                    ? String(format: "移动约 %.1f 米", summary.estimatedMouseMeters)
                     : "移动统计已关闭 · 省电",
                 icon: "arrow.up.arrow.down.circle.fill",
                 tint: .indigo
@@ -464,8 +490,8 @@ struct DashboardView: View {
 
             kpiCard(
                 title: "峰值时段",
-                value: s.peakHourBucket?.label ?? "--:--",
-                subtitle: s.peakHourBucket.map { "该小时交互 \($0.totalCount.formatted()) 次" } ?? "暂无活跃数据",
+                value: summary.peakHourBucket?.label ?? "--:--",
+                subtitle: summary.peakHourBucket.map { "该小时交互 \($0.totalCount.formatted()) 次" } ?? "暂无活跃数据",
                 icon: "flame.fill",
                 tint: .pink
             )
@@ -503,14 +529,20 @@ struct DashboardView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .frostedCard(cornerRadius: 20, padding: 16)
     }
+}
 
-    // MARK: - Top 10 按键排行毛玻璃卡片（零 GeometryReader 高性能进度条）
+// MARK: - 独立隔离子视图：Top 10 按键排行卡片
 
-    private var topKeysCard: some View {
-        let items = appState.displayedSummary.topKeys(limit: 10)
+private struct TopKeysCardView: View {
+    let items: [KeyRankItem]
+    let palette: HeatmapPalette
+    @Binding var selectedKeyCode: String?
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
         let maxVal = max(items.first?.count ?? 1, 1)
 
-        return VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -546,12 +578,12 @@ struct DashboardView: View {
             } else {
                 VStack(spacing: 7) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                        let isSelected = appState.selectedKeyCode == item.keyCode
+                        let isSelected = selectedKeyCode == item.keyCode
                         let ratio = max(0.03, Double(item.count) / Double(maxVal))
                         let barColor = palette.heatColor(for: max(0.18, ratio))
 
                         Button {
-                            appState.selectedKeyCode = isSelected ? nil : item.keyCode
+                            selectedKeyCode = isSelected ? nil : item.keyCode
                         } label: {
                             HStack(spacing: 10) {
                                 Text("\(index + 1)")
@@ -604,34 +636,6 @@ struct DashboardView: View {
             }
         }
         .frostedCard(cornerRadius: 22, padding: 20)
-    }
-
-    // MARK: - 页脚隐私声明
-
-    private var footerPrivacyNote: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "checkmark.shield.fill")
-                .foregroundStyle(.green)
-            Text("隐私承诺：Clikey 仅在本地 SQLite 按时段累加物理键位与鼠标次数，绝不记录输入顺序、明文或联网。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
-            if let flushed = appState.lastFlushDate {
-                Text("上次存盘 \(flushed.formatted(date: .omitted, time: .standard))")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(
-            Capsule()
-                .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color.white.opacity(0.55))
-                .overlay(
-                    Capsule()
-                        .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.14 : 0.75), lineWidth: 0.8)
-                )
-        )
     }
 }
 

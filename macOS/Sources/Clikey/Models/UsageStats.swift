@@ -49,7 +49,7 @@ enum HeatmapScaleMode: String, CaseIterable, Identifiable, Sendable {
 }
 
 /// 聚合后的统计快照（预计算常用派生字段，避免 SwiftUI 滚动/刷新时重复排序遍历）
-struct UsageSummary: Sendable {
+struct UsageSummary: Equatable, Sendable {
     /// 每个按键（仅键盘）的累计次数
     let keyCounts: [String: Int]
     /// 鼠标各事件累计次数
@@ -216,6 +216,19 @@ enum DateSlotHelper {
         formatterLock.lock()
         defer { formatterLock.unlock() }
         return dayFormatter.string(from: date)
+    }
+
+    static func dayAndSlot(for date: Date = Date()) -> (day: String, slot: Int) {
+        let cal = Calendar.current
+        let comps = cal.dateComponents([.hour, .minute], from: date)
+        let hour = comps.hour ?? 0
+        let minute = comps.minute ?? 0
+        let slot = max(0, min(47, hour * 2 + (minute >= 30 ? 1 : 0)))
+
+        formatterLock.lock()
+        let day = dayFormatter.string(from: date)
+        formatterLock.unlock()
+        return (day, slot)
     }
 
     static func date(from dayString: String) -> Date? {

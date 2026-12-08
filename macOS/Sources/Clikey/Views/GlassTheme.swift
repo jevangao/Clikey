@@ -105,7 +105,7 @@ enum HeatmapPalette: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-// MARK: - 窗口底层通透毛玻璃 (NSVisualEffectView)
+// MARK: - 窗口轻量背景（零实时模糊与桌面采样开销，保障高刷屏 120fps）
 
 struct VisualEffectBackdrop: NSViewRepresentable {
     var material: NSVisualEffectView.Material = .underWindowBackground
@@ -125,57 +125,20 @@ struct VisualEffectBackdrop: NSViewRepresentable {
     }
 }
 
-/// 窗口整体液态环境背景：底层透出桌面柔焦光影 + 极克制的主题环境氛围光斑
+/// 窗口整体纯色背景：彻底避免实时桌面模糊与全屏径向渐变光栅化开销
 struct AmbientGlassBackdrop: View {
     let palette: HeatmapPalette
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        ZStack {
-            VisualEffectBackdrop(material: .underWindowBackground, blendingMode: .behindWindow)
-
-            // 极柔和的环境散射光，让上层玻璃与毛玻璃卡片产生自然折射层次
-            GeometryReader { geo in
-                ZStack {
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    palette.accentColor.opacity(colorScheme == .dark ? 0.16 : 0.11),
-                                    .clear
-                                ],
-                                center: .center,
-                                startRadius: 10,
-                                endRadius: max(geo.size.width * 0.45, 260)
-                            )
-                        )
-                        .frame(width: geo.size.width * 0.75, height: geo.size.width * 0.75)
-                        .offset(x: -geo.size.width * 0.25, y: -geo.size.height * 0.28)
-
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    palette.secondaryColor.opacity(colorScheme == .dark ? 0.15 : 0.10),
-                                    .clear
-                                ],
-                                center: .center,
-                                startRadius: 10,
-                                endRadius: max(geo.size.width * 0.42, 240)
-                            )
-                        )
-                        .frame(width: geo.size.width * 0.70, height: geo.size.width * 0.70)
-                        .offset(x: geo.size.width * 0.30, y: geo.size.height * 0.26)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .allowsHitTesting(false)
-        }
+        (colorScheme == .dark
+            ? Color(red: 0.105, green: 0.11, blue: 0.125)
+            : Color(nsColor: .windowBackgroundColor))
         .ignoresSafeArea()
     }
 }
 
-// MARK: - 内容层毛玻璃卡片修饰符（带 45° 镜面高光描边与柔和深度阴影）
+// MARK: - 内容层高性能实体卡片修饰符（零离屏阴影与实时材质）
 
 struct FrostedGlassCardModifier: ViewModifier {
     var cornerRadius: CGFloat = 22
@@ -184,46 +147,25 @@ struct FrostedGlassCardModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let fillColor = colorScheme == .dark
+            ? Color(red: 0.155, green: 0.16, blue: 0.18)
+            : Color(nsColor: .controlBackgroundColor)
+        let borderColor = colorScheme == .dark
+            ? Color.white.opacity(0.09)
+            : Color.black.opacity(0.08)
+
         content
             .padding(padding)
             .background {
-                // 使用高性能半透明玻璃着色层承接底层 NSVisualEffectView 的桌面模糊，
-                // 避免滚动内容内多层嵌套实时 Material 模糊导致的严重掉帧
-                shape.fill(
-                    LinearGradient(
-                        colors: colorScheme == .dark
-                            ? [Color.white.opacity(0.085), Color.white.opacity(0.045)]
-                            : [Color.white.opacity(0.68), Color.white.opacity(0.46)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+                shape.fill(fillColor)
             }
             .overlay {
-                // 45° 镜面玻璃高光边缘（Specular Rim Highlight）
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(colorScheme == .dark ? 0.24 : 0.88),
-                            Color.white.opacity(colorScheme == .dark ? 0.08 : 0.30),
-                            Color.white.opacity(colorScheme == .dark ? 0.03 : 0.16)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1
-                )
+                shape.strokeBorder(borderColor, lineWidth: 1)
             }
-            .shadow(
-                color: Color.black.opacity(colorScheme == .dark ? 0.22 : 0.055),
-                radius: 10,
-                x: 0,
-                y: 4
-            )
     }
 }
 
-// MARK: - 控制层原生 Liquid Glass 修饰符（macOS 26+ 使用原生 .glassEffect，低版本平滑降级）
+// MARK: - 控制层轻量胶囊与圆形表面修饰符（禁用实时 Liquid Glass 折射与阴影以消除掉帧）
 
 struct LiquidGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
     let shape: S
@@ -232,58 +174,37 @@ struct LiquidGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            content
-                .glassEffect(
-                    {
-                        var g = Glass.regular
-                        if let tint { g = g.tint(tint) }
-                        if interactive { g = g.interactive() }
-                        return g
-                    }(),
-                    in: shape
-                )
-        } else {
-            content
-                .background {
+        let baseFill = colorScheme == .dark
+            ? Color.white.opacity(0.09)
+            : Color(nsColor: .controlBackgroundColor)
+        let borderColor = colorScheme == .dark
+            ? Color.white.opacity(0.14)
+            : Color.black.opacity(0.09)
+
+        content
+            .background {
+                if let tint {
                     ZStack {
-                        shape.fill(.ultraThinMaterial)
-                        if let tint {
-                            shape.fill(tint.opacity(colorScheme == .dark ? 0.22 : 0.14))
-                        }
+                        shape.fill(baseFill)
+                        shape.fill(tint.opacity(colorScheme == .dark ? 0.24 : 0.15))
                     }
+                } else {
+                    shape.fill(baseFill)
                 }
-                .overlay {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(colorScheme == .dark ? 0.30 : 0.82),
-                                Color.white.opacity(colorScheme == .dark ? 0.06 : 0.22)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 0.9
-                    )
-                }
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.22 : 0.07), radius: 8, y: 3)
-        }
+            }
+            .overlay {
+                shape.strokeBorder(borderColor, lineWidth: 1)
+            }
     }
 }
 
-/// 液态玻璃控件分组容器（macOS 26+ 自动启用原生 GlassEffectContainer 融合折射）
+/// 控件分组容器（保持接口兼容，直接透传子视图以零开销布局）
 struct LiquidGlassGroup<Content: View>: View {
     var spacing: CGFloat = 10
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        if #available(macOS 26.0, *) {
-            GlassEffectContainer(spacing: spacing) {
-                content()
-            }
-        } else {
-            content()
-        }
+        content()
     }
 }
 

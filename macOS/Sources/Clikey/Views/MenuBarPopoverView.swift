@@ -179,6 +179,9 @@ struct MenuBarPopoverView: View {
         }
         .padding(15)
         .frame(width: 304)
+        .onAppear {
+            appState.refreshTodaySummaryNow()
+        }
     }
 
     private var statusColor: Color {

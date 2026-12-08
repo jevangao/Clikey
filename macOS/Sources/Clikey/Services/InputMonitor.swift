@@ -64,6 +64,10 @@ final class InputMonitor: @unchecked Sendable {
     private var lastMouseLocation: CGPoint?
     private var config = InputMonitorConfig()
     private var pausedFlag: Bool = false
+    private var cachedMinuteBucket: Int64 = -1
+    private var cachedDayString: String = ""
+    private var cachedSlot: Int = 0
+    private var cachedTzOffset: Int = TimeZone.current.secondsFromGMT()
 
     private let tapLock = NSLock()
     private var tap: CFMachPort?
@@ -284,10 +288,6 @@ final class InputMonitor: @unchecked Sendable {
             return
         }
 
-        let now = Date()
-        let day = DateSlotHelper.dayString(for: now)
-        let slot = DateSlotHelper.halfHourSlot(for: now)
-
         bufferLock.lock()
         defer { bufferLock.unlock() }
 
@@ -301,6 +301,7 @@ final class InputMonitor: @unchecked Sendable {
             }
             let rawKeyCode = UInt16(clamping: event.getIntegerValueField(.keyboardEventKeycode))
             let keyName = EventKey.from(cgKeyCode: rawKeyCode)
+            let (day, slot) = currentDayAndSlotLocked()
             delta.keyDeltas[BucketKey(date: day, slot: slot, keyCode: keyName), default: 0] += 1
 
         case .flagsChanged:
@@ -317,18 +318,22 @@ final class InputMonitor: @unchecked Sendable {
             let shouldCount = (rawKeyCode == 57) ? (wasPressed != isPressed) : (!wasPressed && isPressed)
             if shouldCount {
                 let keyName = EventKey.from(cgKeyCode: rawKeyCode)
+                let (day, slot) = currentDayAndSlotLocked()
                 delta.keyDeltas[BucketKey(date: day, slot: slot, keyCode: keyName), default: 0] += 1
             }
 
         case .leftMouseDown:
+            let (day, slot) = currentDayAndSlotLocked()
             delta.keyDeltas[BucketKey(date: day, slot: slot, keyCode: EventKey.leftClick), default: 0] += 1
 
         case .rightMouseDown:
+            let (day, slot) = currentDayAndSlotLocked()
             delta.keyDeltas[BucketKey(date: day, slot: slot, keyCode: EventKey.rightClick), default: 0] += 1
 
         case .otherMouseDown:
             let buttonNumber = event.getIntegerValueField(.mouseEventButtonNumber)
             let keyName = (buttonNumber == 2) ? EventKey.middleClick : EventKey.otherClick
+            let (day, slot) = currentDayAndSlotLocked()
             delta.keyDeltas[BucketKey(date: day, slot: slot, keyCode: keyName), default: 0] += 1
 
         case .scrollWheel:
@@ -343,10 +348,12 @@ final class InputMonitor: @unchecked Sendable {
                 // 仅在手势开始 (phase == 1) 或持续滚动间隔超过 0.35s 时记一次
                 if phase == 1 || (ts - lastContinuousScrollTime >= 0.35) {
                     lastContinuousScrollTime = ts
+                    let (day, slot) = currentDayAndSlotLocked()
                     delta.keyDeltas[BucketKey(date: day, slot: slot, keyCode: EventKey.scroll), default: 0] += 1
                 }
             } else {
                 // 传统离散滚轮，每次刻度直接计 1
+                let (day, slot) = currentDayAndSlotLocked()
                 delta.keyDeltas[BucketKey(date: day, slot: slot, keyCode: EventKey.scroll), default: 0] += 1
             }
 
@@ -357,6 +364,7 @@ final class InputMonitor: @unchecked Sendable {
                 let dist = hypot(loc.x - prev.x, loc.y - prev.y)
                 // 过滤跨屏瞬移或休眠唤醒异常跳跃
                 if dist > 0.5 && dist < 400.0 {
+                    let (day, slot) = currentDayAndSlotLocked()
                     delta.distanceDeltas[DistanceBucketKey(date: day, slot: slot), default: 0] += dist
                 }
             }
@@ -365,5 +373,21 @@ final class InputMonitor: @unchecked Sendable {
         default:
             break
         }
+    }
+
+    /// 分钟级缓存本地日期与半小时槽位，避免每次键盘/鼠标事件重复调用 DateFormatter 与 Calendar
+    private func currentDayAndSlotLocked() -> (String, Int) {
+        let nowAbs = CFAbsoluteTimeGetCurrent()
+        let minuteBucket = Int64(floor(nowAbs / 60.0))
+        let tzOffset = TimeZone.current.secondsFromGMT()
+        if minuteBucket == cachedMinuteBucket && tzOffset == cachedTzOffset && !cachedDayString.isEmpty {
+            return (cachedDayString, cachedSlot)
+        }
+        let pair = DateSlotHelper.dayAndSlot(for: Date(timeIntervalSinceReferenceDate: nowAbs))
+        cachedMinuteBucket = minuteBucket
+        cachedTzOffset = tzOffset
+        cachedDayString = pair.day
+        cachedSlot = pair.slot
+        return (pair.day, pair.slot)
     }
 }

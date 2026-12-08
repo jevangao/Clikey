@@ -24,8 +24,8 @@ struct ClikeyApp: App {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: appState.monitorState == .permissionRequired ? "keyboard.badge.exclamationmark" : "keyboard")
-                if appState.todaySummary.totalKeystrokes > 0 {
-                    Text(formatCompactCount(appState.todaySummary.totalKeystrokes))
+                if appState.menuBarKeystrokes > 0 {
+                    Text(formatCompactCount(appState.menuBarKeystrokes))
                         .monospacedDigit()
                 }
             }

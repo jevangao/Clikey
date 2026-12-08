@@ -102,4 +102,27 @@ final class ClikeyCoreTests: XCTestCase {
         XCTAssertEqual(state, .permissionRequired)
         XCTAssertEqual(monitor.state, .permissionRequired)
     }
+
+    func testDateSlotHelperDayAndSlotConsistency() {
+        let now = Date()
+        let pair = DateSlotHelper.dayAndSlot(for: now)
+        XCTAssertEqual(pair.day, DateSlotHelper.dayString(for: now))
+        XCTAssertEqual(pair.slot, DateSlotHelper.halfHourSlot(for: now))
+        XCTAssertTrue((0..<48).contains(pair.slot))
+    }
+
+    func testKeyboardHeatmapLayoutCoversAll78KeysWithValidRects() {
+        let rects = KeyboardHeatmapLayoutEngine.computeKeyRects(in: CGSize(width: 960, height: 340))
+        XCTAssertEqual(rects.count, 78)
+        let uniqueCodes = Set(rects.map(\.spec.keyCode))
+        XCTAssertEqual(uniqueCodes.count, 78)
+        for item in rects {
+            XCTAssertGreaterThan(item.rect.width, 0)
+            XCTAssertGreaterThan(item.rect.height, 0)
+        }
+    }
+
+    func testUsageSummaryEquatable() {
+        XCTAssertEqual(UsageSummary.empty, UsageSummary.empty)
+    }
 }

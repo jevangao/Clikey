@@ -30,12 +30,14 @@ final class AppState {
     var selectedScope: StatsDateScope = .singleDay {
         didSet {
             selectedKeyCode = nil
+            updateScopeRangeDescription()
             Task { await reloadDisplayedBaseline() }
         }
     }
     var selectedDate: Date = Date() {
         didSet {
             selectedKeyCode = nil
+            updateScopeRangeDescription()
             Task { await reloadDisplayedBaseline() }
         }
     }
@@ -75,9 +77,12 @@ final class AppState {
     // 展示数据（实时融合了已落盘基线 + 内存未落盘增量）
     private(set) var todaySummary: UsageSummary = .empty
     private(set) var displayedSummary: UsageSummary = .empty
+    private(set) var menuBarKeystrokes: Int = 0
+    private(set) var scopeRangeDescription: String = ""
     private(set) var availableDates: [String] = []
     private(set) var lastFlushDate: Date? = nil
     private(set) var statusBannerMessage: String? = nil
+    private(set) var isDashboardVisible: Bool = true
 
     // MARK: - 内部服务与缓存基线
     let database: StatsDatabase
@@ -129,6 +134,7 @@ final class AppState {
         self.database = StatsDatabase()
         self.monitor = InputMonitor()
 
+        updateScopeRangeDescription()
         setupLifecycleObservers()
         applyMonitorConfig()
         startMonitoringIfPossible()
@@ -138,6 +144,26 @@ final class AppState {
         }
 
         startTimers()
+    }
+
+    func setDashboardVisible(_ visible: Bool) {
+        guard isDashboardVisible != visible else { return }
+        isDashboardVisible = visible
+        if visible {
+            refreshLiveSummaries(force: true)
+        }
+    }
+
+    func refreshTodaySummaryNow() {
+        var liveDelta = inFlightDelta
+        liveDelta.merge(monitor.peekPendingSnapshot())
+        let updated = merge(baseline: todayBaseline, delta: liveDelta, allowedDates: [todayDayString])
+        if updated != todaySummary {
+            todaySummary = updated
+        }
+        if menuBarKeystrokes != updated.totalKeystrokes {
+            menuBarKeystrokes = updated.totalKeystrokes
+        }
     }
 
     // MARK: - 权限与监听控制
@@ -191,7 +217,22 @@ final class AppState {
         await database.apply(delta: drained)
         inFlightDelta = MonitorDeltaSnapshot()
         lastFlushDate = Date()
-        await reloadAllBaselines()
+
+        // 直接将刚落盘的增量合并到内存基线，避免每次存盘全查 3 次 SQLite
+        todayBaseline = merge(baseline: todayBaseline, delta: drained, allowedDates: [todayDayString])
+        let scopeDates = targetDatesForCurrentScope().map(Set.init)
+        displayedBaseline = merge(baseline: displayedBaseline, delta: drained, allowedDates: scopeDates)
+
+        if drained.keyDeltas.contains(where: { $0.key.date == todayDayString && $0.value > 0 }),
+           !availableDates.contains(todayDayString) {
+            availableDates.insert(todayDayString, at: 0)
+            if selectedScope == .allTime {
+                updateScopeRangeDescription()
+            }
+        }
+
+        lastLiveEventSignature = (-1, -1)
+        refreshLiveSummaries(force: true)
     }
 
     func flushSynchronouslyForTermination() {
@@ -217,6 +258,7 @@ final class AppState {
         todayBaseline = t
         displayedBaseline = d
         availableDates = dates
+        updateScopeRangeDescription()
         lastLiveEventSignature = (-1, -1)
         refreshLiveSummaries(force: true)
     }
@@ -297,11 +339,13 @@ final class AppState {
 
     private func startTimers() {
         uiRefreshTimer?.invalidate()
-        uiRefreshTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        let uiTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.handleHeartbeatTick()
             }
         }
+        uiTimer.tolerance = 0.4
+        uiRefreshTimer = uiTimer
 
         rescheduleFlushTimer()
     }
@@ -309,11 +353,13 @@ final class AppState {
     private func rescheduleFlushTimer() {
         flushTimer?.invalidate()
         let interval = TimeInterval(max(10, flushIntervalSeconds))
-        flushTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 await self?.flushNow()
             }
         }
+        timer.tolerance = 2.0
+        flushTimer = timer
     }
 
     private func handleHeartbeatTick() {
@@ -321,23 +367,35 @@ final class AppState {
         let currentDay = DateSlotHelper.dayString()
         if currentDay != todayDayString {
             todayDayString = currentDay
+            updateScopeRangeDescription()
             if selectedScope == .singleDay {
                 selectedDate = Date()
             }
-            Task { await flushNow() }
+            Task {
+                await flushNow()
+                await reloadAllBaselines()
+            }
             return
         }
 
-        // 检查安全输入保护状态与输入监控权限状态
-        isSecureInputActive = PermissionManager.isSecureInputEnabled
+        // 检查安全输入保护状态与输入监控权限状态（仅状态变化时赋值，避免无效 @Observable 通知）
+        let secureActive = PermissionManager.isSecureInputEnabled
+        if isSecureInputActive != secureActive {
+            isSecureInputActive = secureActive
+        }
+
         let hasPermission = PermissionManager.hasInputMonitoringPermission
-        hasInputMonitoringPermission = hasPermission
+        if hasInputMonitoringPermission != hasPermission {
+            hasInputMonitoringPermission = hasPermission
+        }
 
         if !hasPermission {
             if monitorState == .running {
                 monitor.stop()
             }
-            monitorState = .permissionRequired
+            if monitorState != .permissionRequired {
+                monitorState = .permissionRequired
+            }
         } else if monitorState != .running {
             // 授权后无缝启动监听
             startMonitoringIfPossible()
@@ -360,10 +418,58 @@ final class AppState {
         }
         lastLiveEventSignature = signature
 
-        todaySummary = merge(baseline: todayBaseline, delta: liveDelta, allowedDates: [todayDayString])
+        // 主窗口不可见时，跳过全量 UsageSummary 构造，仅更新顶部菜单栏轻量数字
+        if !isDashboardVisible && !force {
+            var todayDeltaKeystrokes = 0
+            for (bucket, count) in liveDelta.keyDeltas where count > 0 && bucket.date == todayDayString {
+                if !EventKey.isMouseKey(bucket.keyCode) {
+                    todayDeltaKeystrokes += count
+                }
+            }
+            let nextCount = todayBaseline.totalKeystrokes + todayDeltaKeystrokes
+            if menuBarKeystrokes != nextCount {
+                menuBarKeystrokes = nextCount
+            }
+            return
+        }
+
+        let nextToday = merge(baseline: todayBaseline, delta: liveDelta, allowedDates: [todayDayString])
+        if todaySummary != nextToday {
+            todaySummary = nextToday
+        }
+        if menuBarKeystrokes != nextToday.totalKeystrokes {
+            menuBarKeystrokes = nextToday.totalKeystrokes
+        }
 
         let scopeDates = targetDatesForCurrentScope().map(Set.init)
-        displayedSummary = merge(baseline: displayedBaseline, delta: liveDelta, allowedDates: scopeDates)
+        let nextDisplayed = merge(baseline: displayedBaseline, delta: liveDelta, allowedDates: scopeDates)
+        if displayedSummary != nextDisplayed {
+            displayedSummary = nextDisplayed
+        }
+    }
+
+    private func updateScopeRangeDescription() {
+        let text: String
+        switch selectedScope {
+        case .singleDay:
+            let day = DateSlotHelper.dayString(for: selectedDate)
+            text = isSelectedDateToday ? "\(day) · 今天" : day
+        case .last7Days:
+            let days = DateSlotHelper.dateStrings(lastDays: 7)
+            let start = days.last ?? ""
+            let end = days.first ?? ""
+            text = "最近 7 天汇总 · \(start) 至 \(end)"
+        case .last30Days:
+            let days = DateSlotHelper.dateStrings(lastDays: 30)
+            let start = days.last ?? ""
+            let end = days.first ?? ""
+            text = "最近 30 天汇总 · \(start) 至 \(end)"
+        case .allTime:
+            text = "全部历史汇总 · 已记录 \(availableDates.count) 天"
+        }
+        if scopeRangeDescription != text {
+            scopeRangeDescription = text
+        }
     }
 
     private func merge(

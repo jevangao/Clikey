@@ -1,6 +1,114 @@
 import SwiftUI
 
-/// MacBook 78 键 ANSI 物理背光液态玻璃热力图
+/// 预计算的单个键帽几何与显示元数据
+struct KeyCapLayoutRect: Sendable {
+    let spec: KeyCapSpec
+    let rect: CGRect
+    let compact: Bool
+    let cornerRadius: CGFloat
+    let glyph: String
+}
+
+/// 键盘热力图纯布局计算（便于测试验证与 Canvas 零开销绘制）
+enum KeyboardHeatmapLayoutEngine {
+    static let keySpacing: CGFloat = 6
+    static let rowSpacing: CGFloat = 6
+    static let deckPadding: CGFloat = 14
+
+    static func computeKeyRects(in size: CGSize) -> [KeyCapLayoutRect] {
+        let innerWidth = max(size.width - deckPadding * 2, 320)
+        let innerHeight = max(size.height - deckPadding * 2, 160)
+        let unitSize = computeUnitSize(availableWidth: innerWidth)
+
+        let totalHeightScale = MacBookKeyboardLayout.rows.reduce(0.0) { $0 + $1.heightScale }
+        let totalRowGaps = CGFloat(max(0, MacBookKeyboardLayout.rows.count - 1)) * rowSpacing
+        let baseRowUnitHeight = min(unitSize, max(20, (innerHeight - totalRowGaps) / CGFloat(totalHeightScale)))
+        let totalKeyboardHeight = CGFloat(totalHeightScale) * baseRowUnitHeight + totalRowGaps
+
+        var y = max(deckPadding, (size.height - totalKeyboardHeight) * 0.5)
+        var result: [KeyCapLayoutRect] = []
+        result.reserveCapacity(78)
+
+        for row in MacBookKeyboardLayout.rows {
+            let rowHeight = baseRowUnitHeight * CGFloat(row.heightScale)
+            let compact = row.heightScale < 0.8
+
+            let itemWidths: [CGFloat] = row.items.map { item in
+                keyWidth(units: item.widthUnits, unitSize: unitSize, row: row)
+            }
+            let rowTotalWidth = itemWidths.reduce(0, +) + CGFloat(max(0, row.items.count - 1)) * keySpacing
+            var x = max(deckPadding, (size.width - rowTotalWidth) * 0.5)
+
+            for (idx, item) in row.items.enumerated() {
+                let width = itemWidths[idx]
+                switch item {
+                case .single(let spec):
+                    result.append(
+                        KeyCapLayoutRect(
+                            spec: spec,
+                            rect: CGRect(x: x, y: y, width: width, height: rowHeight),
+                            compact: compact,
+                            cornerRadius: compact ? 6 : 8.5,
+                            glyph: displayGlyph(for: spec)
+                        )
+                    )
+                case .stackedArrows(let top, let bottom):
+                    let halfHeight = max((rowHeight - 4) / 2, 13)
+                    result.append(
+                        KeyCapLayoutRect(
+                            spec: top,
+                            rect: CGRect(x: x, y: y, width: width, height: halfHeight),
+                            compact: true,
+                            cornerRadius: 6,
+                            glyph: displayGlyph(for: top)
+                        )
+                    )
+                    result.append(
+                        KeyCapLayoutRect(
+                            spec: bottom,
+                            rect: CGRect(x: x, y: y + halfHeight + 4, width: width, height: halfHeight),
+                            compact: true,
+                            cornerRadius: 6,
+                            glyph: displayGlyph(for: bottom)
+                        )
+                    )
+                }
+                x += width + keySpacing
+            }
+
+            y += rowHeight + rowSpacing
+        }
+
+        return result
+    }
+
+    static func computeUnitSize(availableWidth: CGFloat) -> CGFloat {
+        let maxGaps = CGFloat(13) * keySpacing
+        return max(20, (availableWidth - maxGaps) / CGFloat(MacBookKeyboardLayout.totalWidthUnits))
+    }
+
+    static func keyWidth(units: Double, unitSize: CGFloat, row: KeyboardRow) -> CGFloat {
+        let referenceItems = 14
+        let extraGapPool = CGFloat(referenceItems - row.items.count) * keySpacing
+        let extraPerUnit = extraGapPool / CGFloat(MacBookKeyboardLayout.totalWidthUnits)
+        return CGFloat(units) * (unitSize + extraPerUnit)
+    }
+
+    static func displayGlyph(for spec: KeyCapSpec) -> String {
+        switch spec.keyCode {
+        case "Backspace":     return "⌫"
+        case "Enter":         return "↩"
+        case "Tab":           return "⇥"
+        case "CapsLock":      return "⇪"
+        case "ShiftLeft":     return "⇧"
+        case "ShiftRight":    return "⇧"
+        case "ForwardDelete": return "⌦"
+        default:              return spec.label
+        }
+    }
+}
+
+/// MacBook 78 键 ANSI 实体键盘热力图（双层硬件加速 Canvas，悬停零重绘底层键帽）
 struct KeyboardHeatmapView: View {
     let summary: UsageSummary
     @Binding var scaleMode: HeatmapScaleMode
@@ -8,56 +116,54 @@ struct KeyboardHeatmapView: View {
     @Binding var selectedKeyCode: String?
 
     @State private var hoveredKeyCode: String? = nil
-    @Namespace private var scaleNamespace
     @Environment(\.colorScheme) private var colorScheme
-
-    private let keySpacing: CGFloat = 6
-    private let rowSpacing: CGFloat = 6
 
     private var activeInspectKey: String? {
         hoveredKeyCode ?? selectedKeyCode
-    }
-
-    private var triggeredKeyCount: Int {
-        summary.triggeredKeyCount
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             headerBar
 
-            // 实体金属凹槽键盘托盘（与外层 22pt 卡片同心，采用 16pt 圆角）
             GeometryReader { geo in
-                let deckPadding: CGFloat = 14
-                let innerWidth = max(geo.size.width - deckPadding * 2, 320)
-                let unitSize = computeUnitSize(availableWidth: innerWidth)
+                let keyRects = KeyboardHeatmapLayoutEngine.computeKeyRects(in: geo.size)
 
-                VStack(spacing: rowSpacing) {
-                    ForEach(MacBookKeyboardLayout.rows) { row in
-                        let rowHeight = unitSize * row.heightScale
-                        HStack(spacing: keySpacing) {
-                            ForEach(row.items) { item in
-                                switch item {
-                                case .single(let spec):
-                                    let width = keyWidth(units: spec.widthUnits, unitSize: unitSize, row: row)
-                                    keyCapButton(spec: spec, width: width, height: rowHeight, compact: row.heightScale < 0.8)
+                ZStack {
+                    KeyboardHeatmapCanvas(
+                        keyCounts: summary.keyCounts,
+                        maxKeyCount: summary.maxKeyCount,
+                        scaleMode: scaleMode,
+                        palette: palette,
+                        selectedKeyCode: selectedKeyCode,
+                        colorScheme: colorScheme
+                    )
+                    .equatable()
 
-                                case .stackedArrows(let top, let bottom):
-                                    let width = keyWidth(units: top.widthUnits, unitSize: unitSize, row: row)
-                                    let halfHeight = max((rowHeight - 4) / 2, 13)
-                                    VStack(spacing: 4) {
-                                        keyCapButton(spec: top, width: width, height: halfHeight, compact: true)
-                                        keyCapButton(spec: bottom, width: width, height: halfHeight, compact: true)
-                                    }
-                                }
-                            }
+                    if let hoveredKeyCode {
+                        KeyboardHoverCanvas(
+                            hoveredKeyCode: hoveredKeyCode,
+                            colorScheme: colorScheme
+                        )
+                    }
+                }
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let location):
+                        let hit = keyRects.first(where: { $0.rect.contains(location) })?.spec.keyCode
+                        if hoveredKeyCode != hit {
+                            hoveredKeyCode = hit
+                        }
+                    case .ended:
+                        if hoveredKeyCode != nil {
+                            hoveredKeyCode = nil
                         }
                     }
                 }
-                .padding(deckPadding)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                .background {
-                    keyboardDeckBackground
+                .onTapGesture { location in
+                    guard let hit = keyRects.first(where: { $0.rect.contains(location) })?.spec.keyCode else { return }
+                    selectedKeyCode = (selectedKeyCode == hit) ? nil : hit
                 }
             }
             .aspectRatio(2.62, contentMode: .fit)
@@ -68,7 +174,7 @@ struct KeyboardHeatmapView: View {
         .frostedCard(cornerRadius: 22, padding: 20)
     }
 
-    // MARK: - 顶部控制与实时详情浮岛
+    // MARK: - 顶部控制与固定占位详情胶囊（悬停进出零布局抖动）
 
     private var headerBar: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -103,61 +209,78 @@ struct KeyboardHeatmapView: View {
 
             Spacer(minLength: 8)
 
-            // 悬停/选中键帽的液态玻璃浮岛
-            if let keyCode = activeInspectKey {
-                inspectKeyPill(keyCode: keyCode)
-                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
-            }
+            // 固定占位的实时键帽信息胶囊，避免鼠标进出键盘时顶栏发生重排抖动
+            inspectKeyPillSlot
+                .frame(height: 30)
 
-            // 配色主题 + 色阶切换（原生液态玻璃容器分组）
-            LiquidGlassGroup(spacing: 8) {
-                HStack(spacing: 8) {
-                    paletteSwitcher
-                    scaleModeSwitcher
-                }
+            HStack(spacing: 8) {
+                paletteSwitcher
+                scaleModeSwitcher
             }
         }
     }
 
-    private func inspectKeyPill(keyCode: String) -> some View {
-        let count = summary.keyCounts[keyCode] ?? 0
-        let total = max(summary.totalKeystrokes, 1)
-        let percent = Double(count) / Double(total) * 100.0
-        let intensity = normalizedIntensity(for: count)
-        let dotColor = intensity > 0 ? palette.heatColor(for: intensity) : Color.secondary.opacity(0.5)
+    @ViewBuilder
+    private var inspectKeyPillSlot: some View {
+        if let keyCode = activeInspectKey {
+            let count = summary.keyCounts[keyCode] ?? 0
+            let total = max(summary.totalKeystrokes, 1)
+            let percent = Double(count) / Double(total) * 100.0
+            let intensity = HeatmapIntensityHelper.normalizedIntensity(
+                for: count,
+                maxKeyCount: summary.maxKeyCount,
+                scaleMode: scaleMode
+            )
+            let dotColor = intensity > 0 ? palette.heatColor(for: intensity) : Color.secondary.opacity(0.5)
 
-        return HStack(spacing: 8) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 8, height: 8)
-                .shadow(color: dotColor.opacity(0.65), radius: 3)
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 8, height: 8)
 
-            Text(EventKey.displayName(for: keyCode))
-                .font(.subheadline.weight(.semibold))
+                Text(EventKey.displayName(for: keyCode))
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
 
-            Text("\(count.formatted()) 次")
-                .font(.subheadline.monospacedDigit().weight(.bold))
-                .foregroundStyle(intensity > 0 ? palette.accentColor : .secondary)
+                Text("\(count.formatted()) 次")
+                    .font(.subheadline.monospacedDigit().weight(.bold))
+                    .foregroundStyle(intensity > 0 ? palette.accentColor : .secondary)
 
-            Text(String(format: "%.1f%%", percent))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                Text(String(format: "%.1f%%", percent))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
 
-            if selectedKeyCode == keyCode {
-                Button {
-                    selectedKeyCode = nil
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                if selectedKeyCode == keyCode {
+                    Button {
+                        selectedKeyCode = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("取消选中该键")
                 }
-                .buttonStyle(.plain)
-                .help("取消选中该键")
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .liquidGlassCapsule(tint: intensity > 0 ? palette.accentColor.opacity(0.25) : nil)
+        } else {
+            HStack(spacing: 6) {
+                Image(systemName: "hand.point.up.left")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                Text("悬停键帽查看统计")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .background(
+                Capsule()
+                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.04))
+            )
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .liquidGlassCapsule(tint: intensity > 0 ? palette.accentColor.opacity(0.25) : nil)
     }
 
     private var paletteSwitcher: some View {
@@ -165,9 +288,7 @@ struct KeyboardHeatmapView: View {
             ForEach(HeatmapPalette.allCases) { item in
                 let isCurrent = palette == item
                 Button {
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        palette = item
-                    }
+                    palette = item
                 } label: {
                     Circle()
                         .fill(
@@ -182,8 +303,7 @@ struct KeyboardHeatmapView: View {
                             Circle()
                                 .strokeBorder(Color.white.opacity(isCurrent ? 0.95 : 0.25), lineWidth: isCurrent ? 2 : 0.8)
                         )
-                        .scaleEffect(isCurrent ? 1.15 : 0.95)
-                        .shadow(color: isCurrent ? item.accentColor.opacity(0.6) : .clear, radius: 4)
+                        .scaleEffect(isCurrent ? 1.12 : 0.95)
                 }
                 .buttonStyle(.plain)
                 .help("切换配色：\(item.rawValue)")
@@ -206,9 +326,7 @@ struct KeyboardHeatmapView: View {
     private func scaleModeChip(mode: HeatmapScaleMode, title: String) -> some View {
         let active = scaleMode == mode
         return Button {
-            withAnimation(.snappy(duration: 0.2)) {
-                scaleMode = mode
-            }
+            scaleMode = mode
         } label: {
             Text(title)
                 .font(.caption.weight(active ? .semibold : .regular))
@@ -218,269 +336,12 @@ struct KeyboardHeatmapView: View {
                 .background {
                     if active {
                         Capsule()
-                            .fill(colorScheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.88))
-                            .matchedGeometryEffect(id: "scalePill", in: scaleNamespace)
+                            .fill(colorScheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.92))
                     }
                 }
         }
         .buttonStyle(.plain)
         .help(mode.rawValue)
-    }
-
-    // MARK: - 键盘凹槽底座（金属质感内嵌托盘）
-
-    private var keyboardDeckBackground: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        return ZStack {
-            // 金属凹槽底色
-            shape.fill(
-                LinearGradient(
-                    colors: colorScheme == .dark
-                        ? [Color(white: 0.06, opacity: 0.72), Color(white: 0.11, opacity: 0.62)]
-                        : [Color.black.opacity(0.065), Color.black.opacity(0.035)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-
-            // 模拟金属凹槽的内阴影（上深下亮）
-            shape.strokeBorder(
-                LinearGradient(
-                    colors: colorScheme == .dark
-                        ? [Color.black.opacity(0.65), Color.white.opacity(0.14)]
-                        : [Color.black.opacity(0.14), Color.white.opacity(0.85)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                ),
-                lineWidth: 1.2
-            )
-        }
-    }
-
-    // MARK: - 立体玻璃背光键帽
-
-    private func keyCapButton(spec: KeyCapSpec, width: CGFloat, height: CGFloat, compact: Bool) -> some View {
-        let count = summary.keyCounts[spec.keyCode] ?? 0
-        let intensity = normalizedIntensity(for: count)
-        let isHovered = hoveredKeyCode == spec.keyCode
-        let isSelected = selectedKeyCode == spec.keyCode
-        let cornerRadius: CGFloat = compact ? 6 : 8.5
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let textColor = labelColor(intensity: intensity)
-
-        return Button {
-            selectedKeyCode = (selectedKeyCode == spec.keyCode) ? nil : spec.keyCode
-        } label: {
-            ZStack {
-                // 单层高效渐变键帽（顶部亮面受光 + 底部物理厚度暗阶，零 78x 高斯阴影开销）
-                shape
-                    .fill(keyCapFillGradient(intensity: intensity, isHovered: isHovered))
-                    .overlay {
-                        shape.strokeBorder(
-                            keyCapBorderStyle(intensity: intensity, isHovered: isHovered, isSelected: isSelected),
-                            lineWidth: isSelected ? 2.0 : (isHovered ? 1.4 : 0.8)
-                        )
-                    }
-
-                keyCapContent(spec: spec, count: count, compact: compact, textColor: textColor, width: width)
-            }
-            .frame(width: width, height: height)
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            if hovering {
-                hoveredKeyCode = spec.keyCode
-            } else if hoveredKeyCode == spec.keyCode {
-                hoveredKeyCode = nil
-            }
-        }
-        .help("\(EventKey.displayName(for: spec.keyCode))：\(count.formatted()) 次")
-    }
-
-    private func keyCapFillGradient(intensity: Double, isHovered: Bool) -> LinearGradient {
-        let hoverBoost: Double = isHovered ? 0.08 : 0.0
-        if intensity <= 0.001 {
-            if colorScheme == .dark {
-                return LinearGradient(
-                    colors: [
-                        Color(white: 0.27 + hoverBoost, opacity: 0.84),
-                        Color(white: 0.16 + hoverBoost * 0.6, opacity: 0.88)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            } else {
-                return LinearGradient(
-                    colors: [
-                        Color.white.opacity(isHovered ? 1.0 : 0.96),
-                        Color(white: isHovered ? 0.95 : 0.90, opacity: 0.92)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-        }
-
-        let c = palette.heatComponents(for: intensity)
-        let top = Color(
-            red: min(1.0, c.r * 1.18 + 0.08 + hoverBoost),
-            green: min(1.0, c.g * 1.18 + 0.08 + hoverBoost),
-            blue: min(1.0, c.b * 1.18 + 0.08 + hoverBoost),
-            opacity: colorScheme == .dark ? 0.94 : 0.90
-        )
-        let bottom = Color(
-            red: min(1.0, c.r * 0.82 + hoverBoost * 0.5),
-            green: min(1.0, c.g * 0.82 + hoverBoost * 0.5),
-            blue: min(1.0, c.b * 0.82 + hoverBoost * 0.5),
-            opacity: colorScheme == .dark ? 0.98 : 0.94
-        )
-        return LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom)
-    }
-
-    private func keyCapBorderStyle(intensity: Double, isHovered: Bool, isSelected: Bool) -> LinearGradient {
-        if isSelected {
-            return LinearGradient(
-                colors: [Color.white, palette.accentColor],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        }
-        if isHovered {
-            return LinearGradient(
-                colors: [Color.white.opacity(0.95), Color.white.opacity(0.45)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-        if intensity > 0.001 {
-            return LinearGradient(
-                colors: [Color.white.opacity(0.55), Color.white.opacity(0.12)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-        return LinearGradient(
-            colors: colorScheme == .dark
-                ? [Color.white.opacity(0.22), Color.white.opacity(0.04)]
-                : [Color.white.opacity(0.92), Color.black.opacity(0.10)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
-
-    private func displayGlyph(for spec: KeyCapSpec) -> String {
-        switch spec.keyCode {
-        case "Backspace":     return "⌫"
-        case "Enter":         return "↩"
-        case "Tab":           return "⇥"
-        case "CapsLock":      return "⇪"
-        case "ShiftLeft":     return "⇧"
-        case "ShiftRight":    return "⇧"
-        case "ForwardDelete": return "⌦"
-        default:              return spec.label
-        }
-    }
-
-    @ViewBuilder
-    private func keyCapContent(
-        spec: KeyCapSpec,
-        count: Int,
-        compact: Bool,
-        textColor: Color,
-        width: CGFloat
-    ) -> some View {
-        let glyph = displayGlyph(for: spec)
-
-        if compact {
-            HStack(spacing: 3) {
-                Text(glyph)
-                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(textColor)
-                    .lineLimit(1)
-                if count > 0 && width >= 46 {
-                    Text(shortCount(count))
-                        .font(.system(size: 8, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(textColor.opacity(0.84))
-                }
-            }
-            .padding(.horizontal, 4)
-        } else {
-            ZStack {
-                switch spec.alignment {
-                case .center:
-                    VStack(spacing: 1) {
-                        if let sub = spec.subLabel {
-                            Text(sub)
-                                .font(.system(size: 8.5, weight: .regular))
-                                .foregroundStyle(textColor.opacity(0.62))
-                        }
-                        if !glyph.isEmpty {
-                            Text(glyph)
-                                .font(.system(size: glyph.count > 2 ? 10.5 : 13, weight: .semibold, design: .rounded))
-                                .foregroundStyle(textColor)
-                                .lineLimit(1)
-                        }
-                    }
-                    .offset(y: count > 0 ? -4 : 0)
-
-                case .bottomLeading:
-                    VStack {
-                        Spacer(minLength: 0)
-                        HStack {
-                            Text(glyph)
-                                .font(.system(size: glyph.count == 1 ? 13 : 10, weight: .medium, design: .rounded))
-                                .foregroundStyle(textColor)
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                        }
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 5)
-
-                case .bottomTrailing:
-                    VStack {
-                        Spacer(minLength: 0)
-                        HStack {
-                            Spacer(minLength: 0)
-                            Text(glyph)
-                                .font(.system(size: glyph.count == 1 ? 13 : 10, weight: .medium, design: .rounded))
-                                .foregroundStyle(textColor)
-                                .lineLimit(1)
-                        }
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 5)
-                }
-
-                // 精致等宽次数角标
-                if count > 0 {
-                    VStack {
-                        if spec.alignment == .center {
-                            Spacer(minLength: 0)
-                            Text(shortCount(count))
-                                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(textColor.opacity(0.86))
-                                .padding(.bottom, 3.5)
-                        } else {
-                            HStack {
-                                if spec.alignment == .bottomLeading {
-                                    Spacer(minLength: 0)
-                                }
-                                Text(shortCount(count))
-                                    .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(textColor.opacity(0.86))
-                                if spec.alignment == .bottomTrailing {
-                                    Spacer(minLength: 0)
-                                }
-                            }
-                            .padding(.horizontal, 6)
-                            .padding(.top, 4.5)
-                            Spacer(minLength: 0)
-                        }
-                    }
-                }
-            }
-        }
     }
 
     // MARK: - 底部丝滑连续渐变图例
@@ -525,7 +386,7 @@ struct KeyboardHeatmapView: View {
                 Image(systemName: "sparkles")
                     .font(.caption2)
                     .foregroundStyle(palette.accentColor)
-                Text("已点亮 \(triggeredKeyCount) / 78 键")
+                Text("已点亮 \(summary.triggeredKeyCount) / 78 键")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
                 Text("·")
@@ -536,44 +397,321 @@ struct KeyboardHeatmapView: View {
             }
         }
     }
+}
 
-    // MARK: - 几何与色阶计算
+// MARK: - 底层 78 键全量静态绘制层（隔离 hoveredKeyCode，悬停移动时不触发任何重绘）
 
-    private func computeUnitSize(availableWidth: CGFloat) -> CGFloat {
-        let maxGaps = CGFloat(13) * keySpacing
-        return max(20, (availableWidth - maxGaps) / CGFloat(MacBookKeyboardLayout.totalWidthUnits))
+private struct KeyboardHeatmapCanvas: View, Equatable {
+    let keyCounts: [String: Int]
+    let maxKeyCount: Int
+    let scaleMode: HeatmapScaleMode
+    let palette: HeatmapPalette
+    let selectedKeyCode: String?
+    let colorScheme: ColorScheme
+
+    nonisolated static func == (lhs: KeyboardHeatmapCanvas, rhs: KeyboardHeatmapCanvas) -> Bool {
+        lhs.keyCounts == rhs.keyCounts &&
+        lhs.maxKeyCount == rhs.maxKeyCount &&
+        lhs.scaleMode == rhs.scaleMode &&
+        lhs.palette == rhs.palette &&
+        lhs.selectedKeyCode == rhs.selectedKeyCode &&
+        lhs.colorScheme == rhs.colorScheme
     }
 
-    private func keyWidth(units: Double, unitSize: CGFloat, row: KeyboardRow) -> CGFloat {
-        let referenceItems = 14
-        let extraGapPool = CGFloat(referenceItems - row.items.count) * keySpacing
-        let extraPerUnit = extraGapPool / CGFloat(MacBookKeyboardLayout.totalWidthUnits)
-        return CGFloat(units) * (unitSize + extraPerUnit)
-    }
+    var body: some View {
+        Canvas { context, size in
+            drawDeck(context: &context, size: size)
 
-    private func normalizedIntensity(for count: Int) -> Double {
-        guard count > 0, summary.maxKeyCount > 0 else { return 0 }
-        switch scaleMode {
-        case .logarithmic:
-            let num = log1p(Double(count))
-            let den = log1p(Double(summary.maxKeyCount))
-            return den > 0 ? min(1.0, max(0.08, num / den)) : 0
-        case .linear:
-            return min(1.0, max(0.08, Double(count) / Double(summary.maxKeyCount)))
+            let keyRects = KeyboardHeatmapLayoutEngine.computeKeyRects(in: size)
+            for item in keyRects {
+                drawKeyCap(item, context: &context)
+            }
         }
+    }
+
+    private func drawDeck(context: inout GraphicsContext, size: CGSize) {
+        let deckRect = CGRect(origin: .zero, size: size)
+        let deckPath = Path(roundedRect: deckRect, cornerRadius: 16, style: .continuous)
+
+        let bgGradient = Gradient(colors: colorScheme == .dark
+            ? [Color(white: 0.07), Color(white: 0.11)]
+            : [Color.black.opacity(0.065), Color.black.opacity(0.035)]
+        )
+        context.fill(
+            deckPath,
+            with: .linearGradient(
+                bgGradient,
+                startPoint: CGPoint(x: 0, y: 0),
+                endPoint: CGPoint(x: 0, y: size.height)
+            )
+        )
+
+        let strokeGradient = Gradient(colors: colorScheme == .dark
+            ? [Color.black.opacity(0.65), Color.white.opacity(0.14)]
+            : [Color.black.opacity(0.14), Color.white.opacity(0.85)]
+        )
+        context.stroke(
+            Path(roundedRect: deckRect.insetBy(dx: 0.6, dy: 0.6), cornerRadius: 15.4, style: .continuous),
+            with: .linearGradient(
+                strokeGradient,
+                startPoint: CGPoint(x: 0, y: 0),
+                endPoint: CGPoint(x: 0, y: size.height)
+            ),
+            lineWidth: 1.2
+        )
+    }
+
+    private func drawKeyCap(_ item: KeyCapLayoutRect, context: inout GraphicsContext) {
+        let count = keyCounts[item.spec.keyCode] ?? 0
+        let intensity = HeatmapIntensityHelper.normalizedIntensity(
+            for: count,
+            maxKeyCount: maxKeyCount,
+            scaleMode: scaleMode
+        )
+        let isSelected = selectedKeyCode == item.spec.keyCode
+        let rect = item.rect
+        let path = Path(roundedRect: rect, cornerRadius: item.cornerRadius, style: .continuous)
+
+        // 1. 键帽渐变填充
+        let fillGradient = keyCapFillGradient(intensity: intensity)
+        context.fill(
+            path,
+            with: .linearGradient(
+                fillGradient,
+                startPoint: CGPoint(x: rect.midX, y: rect.minY),
+                endPoint: CGPoint(x: rect.midX, y: rect.maxY)
+            )
+        )
+
+        // 2. 键帽边框
+        let strokeWidth: CGFloat = isSelected ? 2.0 : 0.8
+        let strokeRect = rect.insetBy(dx: strokeWidth * 0.5, dy: strokeWidth * 0.5)
+        let strokePath = Path(
+            roundedRect: strokeRect,
+            cornerRadius: max(1, item.cornerRadius - strokeWidth * 0.5),
+            style: .continuous
+        )
+        let borderColors = keyCapBorderColors(intensity: intensity, isSelected: isSelected)
+        context.stroke(
+            strokePath,
+            with: .linearGradient(
+                Gradient(colors: borderColors),
+                startPoint: CGPoint(x: rect.minX, y: rect.minY),
+                endPoint: CGPoint(x: isSelected ? rect.maxX : rect.minX, y: rect.maxY)
+            ),
+            lineWidth: strokeWidth
+        )
+
+        // 3. 键帽文字与次数角标
+        let textColor = labelColor(intensity: intensity)
+        drawKeyCapLabels(item, count: count, textColor: textColor, context: &context)
+    }
+
+    private func drawKeyCapLabels(
+        _ item: KeyCapLayoutRect,
+        count: Int,
+        textColor: Color,
+        context: inout GraphicsContext
+    ) {
+        let rect = item.rect
+        let glyph = item.glyph
+
+        if item.compact {
+            let mainText = Text(glyph)
+                .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                .foregroundColor(textColor)
+            let resolvedMain = context.resolve(mainText)
+            let mainSize = resolvedMain.measure(in: rect.size)
+
+            if count > 0 && rect.width >= 46 {
+                let countText = Text(HeatmapIntensityHelper.shortCount(count))
+                    .font(.system(size: 8, weight: .semibold, design: .monospaced))
+                    .foregroundColor(textColor.opacity(0.84))
+                let resolvedCount = context.resolve(countText)
+                let countSize = resolvedCount.measure(in: rect.size)
+                let totalW = mainSize.width + 3 + countSize.width
+                let startX = rect.midX - totalW * 0.5
+                context.draw(resolvedMain, at: CGPoint(x: startX + mainSize.width * 0.5, y: rect.midY), anchor: .center)
+                context.draw(resolvedCount, at: CGPoint(x: startX + mainSize.width + 3 + countSize.width * 0.5, y: rect.midY), anchor: .center)
+            } else {
+                context.draw(resolvedMain, at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)
+            }
+            return
+        }
+
+        switch item.spec.alignment {
+        case .center:
+            let yOffset: CGFloat = count > 0 ? -4 : 0
+            if let sub = item.spec.subLabel, !glyph.isEmpty {
+                let subResolved = context.resolve(
+                    Text(sub)
+                        .font(.system(size: 8.5, weight: .regular))
+                        .foregroundColor(textColor.opacity(0.62))
+                )
+                let mainResolved = context.resolve(
+                    Text(glyph)
+                        .font(.system(size: glyph.count > 2 ? 10.5 : 13, weight: .semibold, design: .rounded))
+                        .foregroundColor(textColor)
+                )
+                let subSize = subResolved.measure(in: rect.size)
+                let mainSize = mainResolved.measure(in: rect.size)
+                let totalH = subSize.height + 1 + mainSize.height
+                let topY = rect.midY + yOffset - totalH * 0.5
+                context.draw(subResolved, at: CGPoint(x: rect.midX, y: topY + subSize.height * 0.5), anchor: .center)
+                context.draw(mainResolved, at: CGPoint(x: rect.midX, y: topY + subSize.height + 1 + mainSize.height * 0.5), anchor: .center)
+            } else if !glyph.isEmpty {
+                let mainResolved = context.resolve(
+                    Text(glyph)
+                        .font(.system(size: glyph.count > 2 ? 10.5 : 13, weight: .semibold, design: .rounded))
+                        .foregroundColor(textColor)
+                )
+                context.draw(mainResolved, at: CGPoint(x: rect.midX, y: rect.midY + yOffset), anchor: .center)
+            }
+
+            if count > 0 {
+                let countResolved = context.resolve(
+                    Text(HeatmapIntensityHelper.shortCount(count))
+                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                        .foregroundColor(textColor.opacity(0.86))
+                )
+                context.draw(countResolved, at: CGPoint(x: rect.midX, y: rect.maxY - 3.5), anchor: .bottom)
+            }
+
+        case .bottomLeading:
+            let mainResolved = context.resolve(
+                Text(glyph)
+                    .font(.system(size: glyph.count == 1 ? 13 : 10, weight: .medium, design: .rounded))
+                    .foregroundColor(textColor)
+            )
+            context.draw(mainResolved, at: CGPoint(x: rect.minX + 7, y: rect.maxY - 5), anchor: .bottomLeading)
+
+            if count > 0 {
+                let countResolved = context.resolve(
+                    Text(HeatmapIntensityHelper.shortCount(count))
+                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                        .foregroundColor(textColor.opacity(0.86))
+                )
+                context.draw(countResolved, at: CGPoint(x: rect.maxX - 6, y: rect.minY + 4.5), anchor: .topTrailing)
+            }
+
+        case .bottomTrailing:
+            let mainResolved = context.resolve(
+                Text(glyph)
+                    .font(.system(size: glyph.count == 1 ? 13 : 10, weight: .medium, design: .rounded))
+                    .foregroundColor(textColor)
+            )
+            context.draw(mainResolved, at: CGPoint(x: rect.maxX - 7, y: rect.maxY - 5), anchor: .bottomTrailing)
+
+            if count > 0 {
+                let countResolved = context.resolve(
+                    Text(HeatmapIntensityHelper.shortCount(count))
+                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                        .foregroundColor(textColor.opacity(0.86))
+                )
+                context.draw(countResolved, at: CGPoint(x: rect.minX + 6, y: rect.minY + 4.5), anchor: .topLeading)
+            }
+        }
+    }
+
+    private func keyCapFillGradient(intensity: Double) -> Gradient {
+        if intensity <= 0.001 {
+            if colorScheme == .dark {
+                return Gradient(colors: [
+                    Color(white: 0.27, opacity: 0.90),
+                    Color(white: 0.17, opacity: 0.94)
+                ])
+            } else {
+                return Gradient(colors: [
+                    Color.white.opacity(0.98),
+                    Color(white: 0.91, opacity: 0.95)
+                ])
+            }
+        }
+
+        let c = palette.heatComponents(for: intensity)
+        let top = Color(
+            red: min(1.0, c.r * 1.18 + 0.08),
+            green: min(1.0, c.g * 1.18 + 0.08),
+            blue: min(1.0, c.b * 1.18 + 0.08),
+            opacity: colorScheme == .dark ? 0.95 : 0.92
+        )
+        let bottom = Color(
+            red: min(1.0, c.r * 0.82),
+            green: min(1.0, c.g * 0.82),
+            blue: min(1.0, c.b * 0.82),
+            opacity: colorScheme == .dark ? 0.98 : 0.95
+        )
+        return Gradient(colors: [top, bottom])
+    }
+
+    private func keyCapBorderColors(intensity: Double, isSelected: Bool) -> [Color] {
+        if isSelected {
+            return [Color.white, palette.accentColor]
+        }
+        if intensity > 0.001 {
+            return [Color.white.opacity(0.55), Color.white.opacity(0.12)]
+        }
+        return colorScheme == .dark
+            ? [Color.white.opacity(0.22), Color.white.opacity(0.04)]
+            : [Color.white.opacity(0.92), Color.black.opacity(0.10)]
     }
 
     private func labelColor(intensity: Double) -> Color {
         if intensity <= 0.001 {
             return colorScheme == .dark ? Color.white.opacity(0.84) : Color.black.opacity(0.78)
         }
-        // 根据热力底色感知亮度（ITU-R BT.709）自动选择高对比度文字颜色
         let c = palette.heatComponents(for: intensity)
         let luminance = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
         return luminance > 0.60 ? Color.black.opacity(0.84) : Color.white.opacity(0.96)
     }
+}
 
-    private func shortCount(_ count: Int) -> String {
+// MARK: - 独立轻量悬停高亮覆盖层（仅重绘单个悬停键帽）
+
+private struct KeyboardHoverCanvas: View {
+    let hoveredKeyCode: String
+    let colorScheme: ColorScheme
+
+    var body: some View {
+        Canvas { context, size in
+            let rects = KeyboardHeatmapLayoutEngine.computeKeyRects(in: size)
+            guard let target = rects.first(where: { $0.spec.keyCode == hoveredKeyCode }) else { return }
+
+            let path = Path(roundedRect: target.rect, cornerRadius: target.cornerRadius, style: .continuous)
+            context.fill(path, with: .color(Color.white.opacity(colorScheme == .dark ? 0.14 : 0.22)))
+
+            let strokeRect = target.rect.insetBy(dx: 0.75, dy: 0.75)
+            let strokePath = Path(
+                roundedRect: strokeRect,
+                cornerRadius: max(1, target.cornerRadius - 0.75),
+                style: .continuous
+            )
+            context.stroke(
+                strokePath,
+                with: .color(Color.white.opacity(colorScheme == .dark ? 0.90 : 0.95)),
+                lineWidth: 1.5
+            )
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - 色阶计算与短数字格式共用工具
+
+private enum HeatmapIntensityHelper {
+    static func normalizedIntensity(for count: Int, maxKeyCount: Int, scaleMode: HeatmapScaleMode) -> Double {
+        guard count > 0, maxKeyCount > 0 else { return 0 }
+        switch scaleMode {
+        case .logarithmic:
+            let num = log1p(Double(count))
+            let den = log1p(Double(maxKeyCount))
+            return den > 0 ? min(1.0, max(0.08, num / den)) : 0
+        case .linear:
+            return min(1.0, max(0.08, Double(count) / Double(maxKeyCount)))
+        }
+    }
+
+    static func shortCount(_ count: Int) -> String {
         if count >= 1_000_000 {
             return String(format: "%.1fM", Double(count) / 1_000_000)
         } else if count >= 10_000 {
