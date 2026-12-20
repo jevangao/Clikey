@@ -156,8 +156,8 @@ public sealed class ClikeyCoreTests
             using var doc = JsonDocument.Parse(json);
             Assert.Equal(48, doc.RootElement.GetProperty("totals").GetProperty("keyboard_keystrokes").GetInt32());
 
-            // 验证跨端 SQLite 合并导入
-            using (var macDb = new StatsDatabase(macDbPath))
+            // 验证跨端 SQLite 幂等合并导入（重复导入 3 次计数不翻倍）
+            using (var macDb = new StatsDatabase(macDbPath, deviceIdOverride: "dev-mac-001", deviceNameOverride: "MacBook Pro"))
             {
                 var macDelta = new MonitorDeltaSnapshot();
                 macDelta.AddKey("2026-12-07", 18, "KeyA", 7);
@@ -166,9 +166,34 @@ public sealed class ClikeyCoreTests
             }
             var (kRows, _) = await db.MergeFromSqliteAsync(macDbPath);
             Assert.Equal(2, kRows);
+            await db.MergeFromSqliteAsync(macDbPath);
+            await db.MergeFromSqliteAsync(macDbPath);
+
             var afterMerge = await db.FetchSummaryAsync(["2026-12-07"]);
             Assert.Equal(30, afterMerge.KeyCounts["KeyA"]);
             Assert.Equal(4, EventKey.GetEffectiveCount(afterMerge.KeyCounts, "MetaLeft"));
+
+            // 验证零服务器共享目录双向幂等同步（clikey-device-*.json）
+            var syncDir = Path.Combine(tempDir, "shared-sync");
+            var report1 = await db.SyncWithDirectoryAsync(syncDir);
+            Assert.True(report1.ExportedOwnSnapshot);
+
+            using (var macDb = new StatsDatabase(macDbPath, deviceIdOverride: "dev-mac-001", deviceNameOverride: "MacBook Pro"))
+            {
+                var macReport = await macDb.SyncWithDirectoryAsync(syncDir);
+                Assert.True(macReport.ExportedOwnSnapshot);
+                Assert.Equal(1, macReport.ImportedDevices);
+
+                // 再次同步验证幂等
+                await macDb.SyncWithDirectoryAsync(syncDir);
+                var macMerged = await macDb.FetchSummaryAsync(["2026-12-07"]);
+                Assert.Equal(30, macMerged.KeyCounts["KeyA"]);
+                Assert.Equal(4, EventKey.GetEffectiveCount(macMerged.KeyCounts, "CommandLeft"));
+            }
+
+            var daily = await db.FetchDailyTotalsAsync("2026-12-01");
+            Assert.Single(daily);
+            Assert.Equal(59, daily[0].KeyboardCount);
 
             // 验证清空
             await db.ClearAllDataAsync();

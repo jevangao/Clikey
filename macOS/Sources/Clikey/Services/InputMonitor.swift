@@ -231,6 +231,36 @@ final class InputMonitor: @unchecked Sendable {
         bufferLock.unlock()
     }
 
+    /// 系统休眠唤醒后主动校验并重新激活 CGEventTap，防止静默失效
+    @discardableResult
+    func ensureRunningAfterWake() -> State {
+        guard permissionCheck() else {
+            stop()
+            tapLock.lock()
+            currentState = .permissionRequired
+            tapLock.unlock()
+            return .permissionRequired
+        }
+
+        tapLock.lock()
+        let existingTap = self.tap
+        let running = (self.currentState == .running)
+        tapLock.unlock()
+
+        bufferLock.lock()
+        lastMouseLocation = nil
+        cachedMinuteBucket = -1
+        bufferLock.unlock()
+
+        if running, let existingTap {
+            if !CGEvent.tapIsEnabled(tap: existingTap) {
+                CGEvent.tapEnable(tap: existingTap, enable: true)
+            }
+            return .running
+        }
+        return start()
+    }
+
     /// 查看当前未落盘的增量（不清空缓冲，用于 UI 实时展示）
     func peekPendingSnapshot() -> MonitorDeltaSnapshot {
         bufferLock.lock()

@@ -8,7 +8,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>Clikey</AssemblyName>
     <RootNamespace>Clikey.App</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Product>Clikey</Product>
     <Description>Windows 原生键鼠使用统计与键盘热力图</Description>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>

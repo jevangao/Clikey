@@ -125,4 +125,111 @@ final class ClikeyCoreTests: XCTestCase {
     func testUsageSummaryEquatable() {
         XCTAssertEqual(UsageSummary.empty, UsageSummary.empty)
     }
+
+    func testAllSixKeyboardLayoutsValidAndNonOverlapping() {
+        let expected: [(KeyboardLayoutId, Int)] = [
+            (.macBook78, 78),
+            (.compact68, 68),
+            (.laptop75, 84),
+            (.tkl87, 87),
+            (.compact98, 99),
+            (.fullSize104, 104)
+        ]
+        for (id, count) in expected {
+            let def = KeyboardLayoutCatalog.definition(for: id)
+            XCTAssertEqual(def.keyCount, count, "\(def.name) 按键数量不匹配")
+            let rects = KeyboardHeatmapLayoutEngine.computeKeyRects(for: def, in: CGSize(width: 1000, height: 340))
+            XCTAssertEqual(rects.count, count)
+            XCTAssertEqual(Set(rects.map(\.spec.keyCode)).count, count)
+            for item in rects {
+                XCTAssertGreaterThan(item.rect.width, 0)
+                XCTAssertGreaterThan(item.rect.height, 0)
+            }
+        }
+    }
+
+    func testCrossPlatformAliasAndErgonomicsSummary() {
+        let counts = ["OptionLeft": 10, "AltLeft": 6, "KeyA": 20, "KeyJ": 18, "Space": 12]
+        XCTAssertEqual(EventKey.effectiveCount(in: counts, for: "OptionLeft"), 16)
+        XCTAssertEqual(EventKey.effectiveCount(in: counts, for: "AltLeft"), 16)
+
+        let ergo = ErgonomicsSummary.compute(from: counts)
+        XCTAssertEqual(ergo.leftHandCount, 36)
+        XCTAssertEqual(ergo.rightHandCount, 18)
+        XCTAssertEqual(ergo.thumbCount, 12)
+        XCTAssertEqual(ergo.totalClassified, 66)
+    }
+
+    func testIdempotentCrossDeviceSQLiteMergeAndDirectorySync() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clikey-sync-test-\(UUID().uuidString)", isDirectory: true)
+        let syncDir = tempDir.appendingPathComponent("shared-sync", isDirectory: true)
+        try FileManager.default.createDirectory(at: syncDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let macDb = StatsDatabase(
+            customURL: tempDir.appendingPathComponent("mac.sqlite"),
+            deviceIdOverride: "dev-mac-001",
+            deviceNameOverride: "My MacBook"
+        )
+        let winDb = StatsDatabase(
+            customURL: tempDir.appendingPathComponent("win.sqlite"),
+            deviceIdOverride: "dev-win-002",
+            deviceNameOverride: "My Windows PC"
+        )
+
+        var macDelta = MonitorDeltaSnapshot()
+        macDelta.keyDeltas[BucketKey(date: "2026-12-20", slot: 20, keyCode: "KeyA")] = 30
+        macDelta.keyDeltas[BucketKey(date: "2026-12-20", slot: 20, keyCode: "CommandLeft")] = 10
+        await macDb.apply(delta: macDelta)
+
+        var winDelta = MonitorDeltaSnapshot()
+        winDelta.keyDeltas[BucketKey(date: "2026-12-20", slot: 20, keyCode: "KeyA")] = 15
+        winDelta.keyDeltas[BucketKey(date: "2026-12-20", slot: 20, keyCode: "MetaLeft")] = 8
+        await winDb.apply(delta: winDelta)
+
+        // 1. 测试 SQLite 重复合并 3 次依然保持幂等不翻倍
+        _ = try await macDb.mergeFromSQLite(url: winDb.databaseURL)
+        _ = try await macDb.mergeFromSQLite(url: winDb.databaseURL)
+        _ = try await macDb.mergeFromSQLite(url: winDb.databaseURL)
+
+        let mergedOnce = await macDb.fetchSummary(dates: ["2026-12-20"])
+        XCTAssertEqual(mergedOnce.keyCounts["KeyA"], 45, "重复导入同一数据库不应翻倍")
+        XCTAssertEqual(mergedOnce.effectiveKeyCount(for: "CommandLeft"), 18)
+
+        // 2. 测试共享目录零冲突双向同步（两台设备各自写入独立 JSON 快照并幂等吸收对方数据）
+        _ = try await winDb.syncWithDirectory(url: syncDir)
+        let report = try await macDb.syncWithDirectory(url: syncDir)
+        XCTAssertTrue(report.exportedOwnSnapshot)
+        XCTAssertEqual(report.importedDevices, 1)
+
+        // Windows 再次同步应吸收 Mac 的数据，且再次同步依然幂等
+        _ = try await winDb.syncWithDirectory(url: syncDir)
+        _ = try await winDb.syncWithDirectory(url: syncDir)
+        let winAfterSync = await winDb.fetchSummary(dates: ["2026-12-20"])
+        XCTAssertEqual(winAfterSync.keyCounts["KeyA"], 45)
+        XCTAssertEqual(winAfterSync.effectiveKeyCount(for: "MetaLeft"), 18)
+
+        let daily = await macDb.fetchDailyTotals(sinceDate: "2026-12-01")
+        XCTAssertEqual(daily.count, 1)
+        XCTAssertEqual(daily.first?.keyboardCount, 63)
+
+        let devices = await macDb.fetchSyncedDevices()
+        XCTAssertEqual(devices.count, 2)
+    }
+
+    func testShareCardRendererProducesValidPNG() {
+        let png = ShareCardRenderer.renderPNG(input: ShareCardRenderer.Input(
+            title: "单日键鼠使用报告",
+            subtitle: "2026-12-20 · 今天",
+            summary: .empty,
+            layout: KeyboardLayoutCatalog.macBook78,
+            palette: .ember,
+            scaleMode: .logarithmic,
+            deviceCount: 2,
+            isDark: true
+        ))
+        XCTAssertNotNil(png)
+        XCTAssertGreaterThan(png?.count ?? 0, 1000)
+    }
 }

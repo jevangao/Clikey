@@ -29,6 +29,11 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
     private UsageSummary _todayBaseline = UsageSummary.Empty;
     private UsageSummary _displayedBaseline = UsageSummary.Empty;
     private MonitorDeltaSnapshot _inFlightDelta = new();
+    private bool _isFlushing;
+    private bool _pendingFlushRequested;
+    private bool _isSyncing;
+    private bool _isMainWindowVisible = true;
+    private DateTime _lastAutoSyncUtc = DateTime.MinValue;
     private long _reloadGeneration;
     private (int Count, int Dist) _lastLiveSignature = (-1, -1);
     private CancellationTokenSource? _bannerCts;
@@ -41,7 +46,9 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
     private UsageSummary _todaySummary = UsageSummary.Empty;
     private UsageSummary _displayedSummary = UsageSummary.Empty;
     private IReadOnlyList<string> _availableDates = [];
+    private IReadOnlyList<SyncedDeviceInfo> _syncedDevices = [];
     private DateTime? _lastFlushDate;
+    private DateTime? _lastSyncDate;
     private string? _statusBannerMessage;
     private KeyboardDetectionResult _detectionResult;
     private bool _isDarkTheme;
@@ -79,7 +86,26 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
         SystemEvents.SessionEnding += OnSessionEnding;
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
-        _ = ReloadAllBaselinesAsync();
+        _ = InitializeBaselinesAndSyncAsync();
+    }
+
+    private async Task InitializeBaselinesAndSyncAsync()
+    {
+        await ReloadAllBaselinesAsync();
+        if (_settings.AutoSyncEnabled && !string.IsNullOrWhiteSpace(_settings.SyncDirectoryPath))
+        {
+            await SyncWithConfiguredDirectoryAsync(silent: true);
+        }
+    }
+
+    public void SetMainWindowVisible(bool visible)
+    {
+        if (_isMainWindowVisible == visible) return;
+        _isMainWindowVisible = visible;
+        if (visible)
+        {
+            RefreshLiveSummaries(force: true);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -283,6 +309,49 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
         }
     }
 
+    public string SyncDirectoryPath
+    {
+        get => _settings.SyncDirectoryPath;
+        set
+        {
+            var next = (value ?? string.Empty).Trim();
+            if (string.Equals(_settings.SyncDirectoryPath, next, StringComparison.Ordinal)) return;
+            _settings.SyncDirectoryPath = next;
+            AppSettingsStore.Save(_settings);
+            OnPropertyChanged();
+        }
+    }
+
+    public bool AutoSyncEnabled
+    {
+        get => _settings.AutoSyncEnabled;
+        set
+        {
+            if (_settings.AutoSyncEnabled == value) return;
+            _settings.AutoSyncEnabled = value;
+            AppSettingsStore.Save(_settings);
+            OnPropertyChanged();
+        }
+    }
+
+    public bool IsSyncing
+    {
+        get => _isSyncing;
+        private set => SetField(ref _isSyncing, value);
+    }
+
+    public IReadOnlyList<SyncedDeviceInfo> SyncedDevices
+    {
+        get => _syncedDevices;
+        private set => SetField(ref _syncedDevices, value);
+    }
+
+    public DateTime? LastSyncDate
+    {
+        get => _lastSyncDate;
+        private set => SetField(ref _lastSyncDate, value);
+    }
+
     // ------------------------------------------------------------------
     // 键盘配列与硬件智能识别
     // ------------------------------------------------------------------
@@ -438,18 +507,65 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
 
     public async Task FlushNowAsync()
     {
-        var drained = _monitor.DrainPendingSnapshot();
-        if (drained.IsEmpty)
+        if (_isFlushing)
         {
-            RefreshLiveSummaries();
+            _pendingFlushRequested = true;
             return;
         }
 
-        _inFlightDelta.Merge(drained);
-        await Database.ApplyAsync(drained);
-        _inFlightDelta = new MonitorDeltaSnapshot();
-        LastFlushDate = DateTime.Now;
-        await ReloadAllBaselinesAsync();
+        _isFlushing = true;
+        try
+        {
+            var drained = _monitor.DrainPendingSnapshot();
+            if (drained.IsEmpty)
+            {
+                RefreshLiveSummaries();
+                MaybeTriggerAutoDirectorySync();
+                return;
+            }
+
+            _inFlightDelta.Merge(drained);
+            await Database.ApplyAsync(drained);
+            _inFlightDelta = new MonitorDeltaSnapshot();
+            LastFlushDate = DateTime.Now;
+
+            // 直接将刚落盘的增量合并到内存基线，避免每 30 秒全查 SQLite
+            _todayBaseline = SummaryMerger.Merge(_todayBaseline, drained, new HashSet<string>(StringComparer.Ordinal) { _todayDayString });
+            var scopeDates = TargetDatesForCurrentScope();
+            var allowed = scopeDates is null ? null : new HashSet<string>(scopeDates, StringComparer.Ordinal);
+            _displayedBaseline = SummaryMerger.Merge(_displayedBaseline, drained, allowed);
+
+            if (drained.KeyDeltas.Any(kv => kv.Key.Date == _todayDayString && kv.Value > 0) &&
+                !AvailableDates.Contains(_todayDayString))
+            {
+                var updatedDates = new List<string>(AvailableDates.Count + 1) { _todayDayString };
+                updatedDates.AddRange(AvailableDates);
+                AvailableDates = updatedDates;
+            }
+
+            _lastLiveSignature = (-1, -1);
+            RefreshLiveSummaries(force: true);
+            MaybeTriggerAutoDirectorySync();
+        }
+        finally
+        {
+            _isFlushing = false;
+            if (_pendingFlushRequested)
+            {
+                _pendingFlushRequested = false;
+                _ = FlushNowAsync();
+            }
+        }
+    }
+
+    private void MaybeTriggerAutoDirectorySync()
+    {
+        if (!_settings.AutoSyncEnabled || string.IsNullOrWhiteSpace(_settings.SyncDirectoryPath) || _isSyncing)
+            return;
+        if ((DateTime.UtcNow - _lastAutoSyncUtc).TotalMinutes >= 5)
+        {
+            _ = SyncWithConfiguredDirectoryAsync(silent: true);
+        }
     }
 
     public void FlushSynchronouslyForTermination()
@@ -472,13 +588,15 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
         var todayTask = Database.FetchSummaryAsync([_todayDayString]);
         var displayedTask = Database.FetchSummaryAsync(TargetDatesForCurrentScope());
         var datesTask = Database.FetchAvailableDatesAsync();
+        var devicesTask = Database.FetchSyncedDevicesAsync();
 
-        await Task.WhenAll(todayTask, displayedTask, datesTask);
+        await Task.WhenAll(todayTask, displayedTask, datesTask, devicesTask);
         if (gen != _reloadGeneration) return;
 
         _todayBaseline = todayTask.Result;
         _displayedBaseline = displayedTask.Result;
         AvailableDates = datesTask.Result;
+        SyncedDevices = devicesTask.Result;
         _lastLiveSignature = (-1, -1);
         RefreshLiveSummaries(force: true);
     }
@@ -522,14 +640,59 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
     {
         try
         {
-            var (keyRows, distRows) = await Database.MergeFromSqliteAsync(sourcePath);
+            await FlushNowAsync();
+            var report = await Database.MergeFromSqliteDetailedAsync(sourcePath);
             await ReloadAllBaselinesAsync();
-            ShowBanner($"已合并外部数据库：{keyRows} 条键鼠时段记录，{distRows} 条移动记录");
+            ShowBanner($"幂等合并完成：整合 {report.ImportedDevices} 台设备（{report.MergedKeyRows} 条键鼠记录，重复导入不会翻倍）");
         }
         catch (Exception ex)
         {
             ShowBanner($"合并数据库失败：{ex.Message}");
         }
+    }
+
+    public async Task SyncWithConfiguredDirectoryAsync(bool silent = false)
+    {
+        var dir = SyncDirectoryPath;
+        if (string.IsNullOrWhiteSpace(dir))
+        {
+            if (!silent) ShowBanner("请先选择跨设备共享同步目录");
+            return;
+        }
+        if (_isSyncing) return;
+
+        IsSyncing = true;
+        try
+        {
+            await FlushNowAsync();
+            var report = await Database.SyncWithDirectoryAsync(dir);
+            LastSyncDate = DateTime.Now;
+            _lastAutoSyncUtc = DateTime.UtcNow;
+            await ReloadAllBaselinesAsync();
+            if (!silent)
+            {
+                ShowBanner(report.ImportedDevices > 0
+                    ? $"跨设备同步完成：已导出本机快照，并整合 {report.ImportedDevices} 台设备（{report.MergedKeyRows} 条记录）"
+                    : "已导出本机快照至同步目录（等待其他设备同步）");
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!silent) ShowBanner($"目录同步失败：{ex.Message}");
+        }
+        finally
+        {
+            IsSyncing = false;
+        }
+    }
+
+    public async Task UpdateLocalDeviceNameAsync(string name)
+    {
+        var trimmed = (name ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed)) return;
+        await Database.UpdateLocalDeviceNameAsync(trimmed);
+        SyncedDevices = await Database.FetchSyncedDevicesAsync();
+        ShowBanner($"本机设备名称已更新为 {trimmed}");
     }
 
     public async Task ClearAllStatsAsync()
@@ -639,7 +802,10 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
         if (!force && sig == _lastLiveSignature) return;
         _lastLiveSignature = sig;
 
-        TodaySummary = SummaryMerger.Merge(_todayBaseline, liveDelta, new HashSet<string> { _todayDayString });
+        TodaySummary = SummaryMerger.Merge(_todayBaseline, liveDelta, new HashSet<string>(StringComparer.Ordinal) { _todayDayString });
+
+        // 主窗口隐藏在托盘时跳过 DisplayedSummary 完整重建
+        if (!_isMainWindowVisible && !force) return;
 
         var scopeDates = TargetDatesForCurrentScope();
         var allowed = scopeDates is null ? null : new HashSet<string>(scopeDates, StringComparer.Ordinal);

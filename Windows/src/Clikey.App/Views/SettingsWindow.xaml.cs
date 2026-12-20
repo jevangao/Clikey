@@ -5,6 +5,7 @@ using Clikey.App.Services;
 using Clikey.App.Theme;
 using Clikey.Core.Models;
 using Microsoft.Win32;
+using Forms = System.Windows.Forms;
 using WpfMessageBox = System.Windows.MessageBox;
 
 namespace Clikey.App.Views;
@@ -89,6 +90,29 @@ public partial class SettingsWindow : Window
         DbPathText.ToolTip = _state.Database.DatabasePath;
         RecordedDaysText.Text = $"已记录活跃天数：{_state.AvailableDates.Count} 天";
 
+        DeviceNameBox.Text = _state.Database.LocalDeviceName;
+        var devId = _state.Database.LocalDeviceId;
+        DeviceIdText.Text = $"ID: {(devId.Length > 12 ? devId[..12] + "..." : devId)}";
+        SyncDirPathText.Text = string.IsNullOrWhiteSpace(_state.SyncDirectoryPath)
+            ? "未配置 · 可选 OneDrive / iCloud / Dropbox / Syncthing 共享文件夹，各设备独立写入 JSON，零冲突且重复同步绝不翻倍"
+            : _state.SyncDirectoryPath;
+        AutoSyncCheck.IsChecked = _state.AutoSyncEnabled;
+        SyncNowBtn.IsEnabled = !string.IsNullOrWhiteSpace(_state.SyncDirectoryPath) && !_state.IsSyncing;
+        ClearSyncDirBtn.IsEnabled = !string.IsNullOrWhiteSpace(_state.SyncDirectoryPath);
+
+        if (_state.SyncedDevices.Count > 0)
+        {
+            var names = _state.SyncedDevices.Select(d =>
+                d.DeviceId == _state.Database.LocalDeviceId
+                    ? $"{d.DeviceName}（本机 · {d.PlatformDisplayName}）"
+                    : $"{d.DeviceName}（{d.PlatformDisplayName}）");
+            SyncedDevicesSummaryText.Text = $"已整合设备（{_state.SyncedDevices.Count} 台）：" + string.Join("、", names);
+        }
+        else
+        {
+            SyncedDevicesSummaryText.Text = "当前仅包含本机数据";
+        }
+
         _initializing = false;
     }
 
@@ -104,12 +128,12 @@ public partial class SettingsWindow : Window
         DoneBtn.Background = accent.ToBrush();
         DoneBtn.Foreground = ThemePaletteHelper.FrozenBrush(255, 255, 255);
 
-        foreach (var sec in new[] { SecKeyboardTitle, SecCaptureTitle, SecSystemTitle, SecPrivacyTitle, SecDataTitle })
+        foreach (var sec in new[] { SecKeyboardTitle, SecCaptureTitle, SecSystemTitle, SecPrivacyTitle, SecSyncTitle, SecDataTitle })
         {
             sec.Foreground = tokens.TextSecondary;
         }
 
-        foreach (var card in new[] { CardKeyboard, CardCapture, CardSystem, CardPrivacy, CardData })
+        foreach (var card in new[] { CardKeyboard, CardCapture, CardSystem, CardPrivacy, CardSync, CardData })
         {
             card.Background = tokens.CardBackground;
             card.BorderBrush = tokens.CardBorder;
@@ -121,7 +145,8 @@ public partial class SettingsWindow : Window
         foreach (var primary in new[]
                  {
                      MachineModelLabel, ExternalTitle, ManualLayoutLabel, TrackDistTitle,
-                     AutoRepeatTitle, FlushIntervalTitle, ThemeTitle, StartupTitle, DbLabel
+                     AutoRepeatTitle, FlushIntervalTitle, ThemeTitle, StartupTitle,
+                     DeviceNameLabel, SyncDirLabel, DbLabel
                  })
         {
             primary.Foreground = tokens.TextPrimary;
@@ -130,13 +155,15 @@ public partial class SettingsWindow : Window
         foreach (var secondary in new[]
                  {
                      MachineModelValue, ExternalValue, ManualLayoutSub, TrackDistSub,
-                     AutoRepeatSub, StartupSub, PrivacyBodyText, DbPathText, RecordedDaysText
+                     AutoRepeatSub, StartupSub, PrivacyBodyText,
+                     DeviceIdText, SyncDirPathText, SyncedDevicesSummaryText, DbPathText, RecordedDaysText
                  })
         {
             secondary.Foreground = tokens.TextSecondary;
         }
 
         AutoDetectLayoutCheck.Foreground = tokens.TextPrimary;
+        AutoSyncCheck.Foreground = tokens.TextPrimary;
     }
 
     private static void SelectComboByValue<T>(System.Windows.Controls.ComboBox combo, T value)
@@ -220,6 +247,51 @@ public partial class SettingsWindow : Window
     {
         if (_initializing) return;
         _state.LaunchAtStartup = StartupCheck.IsChecked == true;
+    }
+
+    private async void SaveDeviceNameBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var name = DeviceNameBox.Text?.Trim();
+        if (string.IsNullOrEmpty(name)) return;
+        await _state.UpdateLocalDeviceNameAsync(name);
+        SyncFromState();
+    }
+
+    private async void ChooseSyncDirBtn_Click(object sender, RoutedEventArgs e)
+    {
+        using var dlg = new Forms.FolderBrowserDialog
+        {
+            Description = "选择跨设备共享同步文件夹（如 OneDrive / iCloud Drive / Dropbox / Syncthing）",
+            UseDescriptionForTitle = true,
+            ShowNewFolderButton = true
+        };
+        if (dlg.ShowDialog() == Forms.DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
+        {
+            _state.SyncDirectoryPath = dlg.SelectedPath;
+            SyncFromState();
+            await _state.SyncWithConfiguredDirectoryAsync(silent: false);
+            SyncFromState();
+        }
+    }
+
+    private void AutoSyncCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _state.AutoSyncEnabled = AutoSyncCheck.IsChecked == true;
+    }
+
+    private async void SyncNowBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SyncNowBtn.IsEnabled = false;
+        await _state.SyncWithConfiguredDirectoryAsync(silent: false);
+        SyncFromState();
+    }
+
+    private void ClearSyncDirBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _state.SyncDirectoryPath = string.Empty;
+        _state.ShowBanner("已解除共享同步目录绑定");
+        SyncFromState();
     }
 
     private void RevealDbBtn_Click(object sender, RoutedEventArgs e) => _state.RevealDatabaseInExplorer();

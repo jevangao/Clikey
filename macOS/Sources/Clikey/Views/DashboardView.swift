@@ -44,28 +44,36 @@ struct DashboardView: View {
                             .liquidGlassCapsule(tint: .green.opacity(0.24))
                         }
 
-                        // 顶部 KPI 卡片行（仅在 summary / palette / trackMouseDistance 变化时重绘）
+                        // 顶部 KPI 卡片行（单日模式附带较昨日环比徽章）
                         KpiCardsRowView(
                             summary: appState.displayedSummary,
+                            previousSummary: appState.selectedScope == .singleDay ? appState.previousDaySummary : nil,
                             palette: palette,
                             trackMouseDistance: appState.trackMouseDistance
                         )
                         .equatable()
 
-                        // 视觉主角：双层 Canvas 键盘热力图
+                        // 视觉主角：多配列双层 Canvas 键盘热力图
                         KeyboardHeatmapView(
                             summary: appState.displayedSummary,
+                            layout: appState.activeLayout,
+                            selectedLayoutId: $appState.selectedLayoutId,
                             scaleMode: $appState.heatmapScaleMode,
                             palette: $appState.heatmapPalette,
                             selectedKeyCode: $appState.selectedKeyCode
                         )
 
-                        // 分时段活跃分布图（双层原生 Canvas）
+                        // 分时段活跃分布图 + 多日按天趋势图
                         HourlyChartView(
                             summary: appState.displayedSummary,
+                            scope: appState.selectedScope,
+                            dailyTotals: appState.dailyTotals,
                             granularity: $appState.timeGranularity,
                             palette: palette,
-                            selectedKeyCode: $appState.selectedKeyCode
+                            selectedKeyCode: $appState.selectedKeyCode,
+                            onSelectDate: { dateStr in
+                                appState.jumpToDateString(dateStr)
+                            }
                         )
 
                         // 下方双栏：Top 10 按键排行 + 鼠标使用统计
@@ -85,6 +93,22 @@ struct DashboardView: View {
                             .frame(maxWidth: .infinity)
                         }
 
+                        // 左右手与十指人体工学负载均衡洞察
+                        ErgonomicsView(
+                            ergonomics: appState.displayedSummary.ergonomics,
+                            palette: palette
+                        )
+                        .equatable()
+
+                        // 全年 365 天活跃贡献热力图
+                        ActivityCalendarView(
+                            dailyTotals: appState.dailyTotals,
+                            palette: palette,
+                            onSelectDate: { dateStr in
+                                appState.jumpToDateString(dateStr)
+                            }
+                        )
+
                         footerPrivacyNote
                     }
                     .padding(.horizontal, 24)
@@ -93,7 +117,7 @@ struct DashboardView: View {
                 }
             }
         }
-        .frame(minWidth: 980, minHeight: 720)
+        .frame(minWidth: 1020, minHeight: 740)
         .onAppear {
             appState.setDashboardVisible(true)
         }
@@ -102,11 +126,11 @@ struct DashboardView: View {
         }
         .sheet(isPresented: $showingSettingsSheet) {
             SettingsView(appState: appState)
-                .frame(width: 520, height: 500)
+                .frame(width: 560, height: 600)
         }
     }
 
-    // MARK: - 顶部固定工具栏（交通灯留白 + 居中范围切换 + 快捷操作）
+    // MARK: - 顶部固定工具栏
 
     private var topToolbar: some View {
         ZStack {
@@ -143,6 +167,41 @@ struct DashboardView: View {
                 Spacer()
 
                 HStack(spacing: 8) {
+                    // 分享海报菜单
+                    Menu {
+                        Button {
+                            appState.copyShareCardToClipboard(isDark: colorScheme == .dark)
+                        } label: {
+                            Label("复制高清报告海报到剪贴板", systemImage: "doc.on.clipboard")
+                        }
+                        Button {
+                            appState.saveShareCardPNG(isDark: colorScheme == .dark)
+                        } label: {
+                            Label("导出高清报告海报 PNG...", systemImage: "square.and.arrow.down")
+                        }
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 34, height: 34)
+                            .contentShape(Circle())
+                            .liquidGlassCircle(interactive: true)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .frame(width: 34, height: 34)
+                    .help("生成并分享键鼠报告海报")
+
+                    if !appState.syncDirectoryPath.isEmpty {
+                        toolbarIconButton(
+                            systemName: "arrow.triangle.2.circlepath.circle",
+                            tint: appState.isSyncing ? palette.secondaryColor.opacity(0.25) : nil,
+                            help: "立即与共享目录跨设备同步"
+                        ) {
+                            Task { await appState.syncWithConfiguredDirectory(silent: false) }
+                        }
+                    }
+
                     toolbarIconButton(
                         systemName: appState.isPaused ? "play.fill" : "pause.fill",
                         tint: appState.isPaused ? .yellow.opacity(0.28) : nil,
@@ -160,7 +219,7 @@ struct DashboardView: View {
 
                     toolbarIconButton(
                         systemName: "gearshape.fill",
-                        help: "偏好设置与数据导出"
+                        help: "偏好设置、跨设备整合与数据导出"
                     ) {
                         showingSettingsSheet = true
                     }
@@ -317,6 +376,29 @@ struct DashboardView: View {
                 )
             }
 
+            if appState.syncedDevices.count > 1 {
+                Button {
+                    showingSettingsSheet = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "laptopcomputer.and.iphone")
+                            .font(.caption2)
+                            .foregroundStyle(palette.secondaryColor)
+                        Text("已整合 \(appState.syncedDevices.count) 台设备")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule()
+                            .fill(palette.secondaryColor.opacity(colorScheme == .dark ? 0.14 : 0.10))
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("点击管理跨设备同步设置")
+            }
+
             Spacer()
 
             Text("累计总交互 \(appState.displayedSummary.totalAllEvents.formatted()) 次")
@@ -421,10 +503,16 @@ struct DashboardView: View {
         HStack(spacing: 8) {
             Image(systemName: "checkmark.shield.fill")
                 .foregroundStyle(.green)
-            Text("隐私承诺：Clikey 仅在本地 SQLite 按时段累加物理键位与鼠标次数，绝不记录输入顺序、明文或联网。")
+            Text("隐私承诺：Clikey 仅在本地 SQLite 按时段累加物理键位与鼠标次数，绝不记录输入顺序、明文或后台联网。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()
+            if let synced = appState.lastSyncDate {
+                Text("上次同步 \(synced.formatted(date: .omitted, time: .shortened))")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                Text("·").foregroundStyle(.tertiary)
+            }
             if let flushed = appState.lastFlushDate {
                 Text("上次存盘 \(flushed.formatted(date: .omitted, time: .standard))")
                     .font(.caption2.monospacedDigit())
@@ -444,28 +532,40 @@ struct DashboardView: View {
     }
 }
 
-// MARK: - 独立隔离子视图：KPI 概览卡片行
+// MARK: - 独立隔离子视图：KPI 概览卡片行（支持单日环比徽章）
 
 private struct KpiCardsRowView: View, Equatable {
     let summary: UsageSummary
+    let previousSummary: UsageSummary?
     let palette: HeatmapPalette
     let trackMouseDistance: Bool
     @Environment(\.colorScheme) private var colorScheme
 
     nonisolated static func == (lhs: KpiCardsRowView, rhs: KpiCardsRowView) -> Bool {
         lhs.summary == rhs.summary &&
+        lhs.previousSummary == rhs.previousSummary &&
         lhs.palette == rhs.palette &&
         lhs.trackMouseDistance == rhs.trackMouseDistance
     }
 
     var body: some View {
         let topKey = summary.cachedTopKeys.first
+        let activeHours = Double(summary.activeHalfHourSlots) * 0.5
+        let peakSubtitle: String = {
+            if let peak = summary.peakHourBucket {
+                return activeHours > 0
+                    ? "该小时 \(peak.totalCount.formatted()) 次 · 活跃约 \(String(format: "%.1f", activeHours))h"
+                    : "该小时交互 \(peak.totalCount.formatted()) 次"
+            }
+            return "暂无活跃数据"
+        }()
 
         HStack(spacing: 16) {
             kpiCard(
                 title: "键盘敲击",
                 value: summary.totalKeystrokes.formatted(),
                 subtitle: topKey.map { "最常按：\($0.displayName) (\($0.count.formatted()))" } ?? "等待敲击记录",
+                deltaBadge: deltaPercentText(current: summary.totalKeystrokes, previous: previousSummary?.totalKeystrokes),
                 icon: "keyboard.fill",
                 tint: palette.accentColor
             )
@@ -474,6 +574,7 @@ private struct KpiCardsRowView: View, Equatable {
                 title: "鼠标点击",
                 value: summary.totalMouseClicks.formatted(),
                 subtitle: "左键 \(summary.mouseLeftClicks.formatted()) · 右键 \(summary.mouseRightClicks.formatted())",
+                deltaBadge: deltaPercentText(current: summary.totalMouseClicks, previous: previousSummary?.totalMouseClicks),
                 icon: "computermouse.fill",
                 tint: palette.secondaryColor
             )
@@ -484,6 +585,7 @@ private struct KpiCardsRowView: View, Equatable {
                 subtitle: trackMouseDistance
                     ? String(format: "移动约 %.1f 米", summary.estimatedMouseMeters)
                     : "移动统计已关闭 · 省电",
+                deltaBadge: deltaPercentText(current: summary.mouseScrolls, previous: previousSummary?.mouseScrolls),
                 icon: "arrow.up.arrow.down.circle.fill",
                 tint: .indigo
             )
@@ -491,14 +593,29 @@ private struct KpiCardsRowView: View, Equatable {
             kpiCard(
                 title: "峰值时段",
                 value: summary.peakHourBucket?.label ?? "--:--",
-                subtitle: summary.peakHourBucket.map { "该小时交互 \($0.totalCount.formatted()) 次" } ?? "暂无活跃数据",
+                subtitle: peakSubtitle,
+                deltaBadge: nil,
                 icon: "flame.fill",
                 tint: .pink
             )
         }
     }
 
-    private func kpiCard(title: String, value: String, subtitle: String, icon: String, tint: Color) -> some View {
+    private func deltaPercentText(current: Int, previous: Int?) -> (text: String, positive: Bool)? {
+        guard let prev = previous, prev > 0 else { return nil }
+        let pct = Int((Double(current - prev) / Double(prev) * 100.0).rounded())
+        if pct == 0 { return ("较昨日持平", true) }
+        return pct > 0 ? ("+\(pct)%", true) : ("\(pct)%", false)
+    }
+
+    private func kpiCard(
+        title: String,
+        value: String,
+        subtitle: String,
+        deltaBadge: (text: String, positive: Bool)?,
+        icon: String,
+        tint: Color
+    ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(title)
@@ -515,11 +632,25 @@ private struct KpiCardsRowView: View, Equatable {
                 }
             }
 
-            Text(value)
-                .font(.system(size: 28, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(value)
+                    .font(.system(size: 28, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+
+                if let badge = deltaBadge {
+                    Text(badge.text)
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(badge.positive ? .green : .orange)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule()
+                                .fill((badge.positive ? Color.green : Color.orange).opacity(colorScheme == .dark ? 0.18 : 0.12))
+                        )
+                }
+            }
 
             Text(subtitle)
                 .font(.caption)

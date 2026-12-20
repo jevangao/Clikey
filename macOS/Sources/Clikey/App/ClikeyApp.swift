@@ -7,15 +7,21 @@ struct ClikeyApp: App {
     @State private var appState = AppState()
 
     var body: some Scene {
-        // 1. 主统计面板窗口（无边框通透毛玻璃窗口）
+        // 1. 主统计面板窗口
         Window("Clikey 键鼠统计", id: "dashboard") {
             DashboardView(appState: appState)
                 .onAppear {
                     appDelegate.appState = appState
+                    if appState.startMinimized && !appDelegate.didHandleInitialMinimize {
+                        appDelegate.didHandleInitialMinimize = true
+                        DispatchQueue.main.async {
+                            NSApp.windows.first(where: { $0.title == "Clikey 键鼠统计" })?.close()
+                        }
+                    }
                 }
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1080, height: 820)
+        .defaultSize(width: 1120, height: 860)
         .windowResizability(.contentMinSize)
 
         // 2. 顶部菜单栏常驻图标与弹窗
@@ -24,9 +30,19 @@ struct ClikeyApp: App {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: appState.monitorState == .permissionRequired ? "keyboard.badge.exclamationmark" : "keyboard")
-                if appState.menuBarKeystrokes > 0 {
-                    Text(formatCompactCount(appState.menuBarKeystrokes))
-                        .monospacedDigit()
+                switch appState.menuBarDisplayMode {
+                case .iconAndKeystrokes:
+                    if appState.menuBarKeystrokes > 0 {
+                        Text(formatCompactCount(appState.menuBarKeystrokes))
+                            .monospacedDigit()
+                    }
+                case .iconAndAllEvents:
+                    if appState.menuBarAllEvents > 0 {
+                        Text(formatCompactCount(appState.menuBarAllEvents))
+                            .monospacedDigit()
+                    }
+                case .iconOnly:
+                    EmptyView()
                 }
             }
         }
@@ -41,18 +57,26 @@ struct ClikeyApp: App {
     }
 }
 
-/// 处理应用退出前的紧急刷盘与窗口唤醒
+/// 处理应用退出前的紧急刷盘与窗口唤醒策略
 final class ClikeyAppDelegate: NSObject, NSApplicationDelegate {
     weak var appState: AppState?
+    var didHandleInitialMinimize: Bool = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // 允许应用在打开主窗口时正常获焦（Cmd+Tab 可见），同时常驻顶部菜单栏
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+        let startMinimized = UserDefaults.standard.bool(forKey: "clikey.startMinimized")
+        let hideDock = UserDefaults.standard.bool(forKey: "clikey.hideDockWhenClosed")
+        if startMinimized && hideDock {
+            NSApp.setActivationPolicy(.accessory)
+        } else {
+            NSApp.setActivationPolicy(.regular)
+            if !startMinimized {
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        // 关闭主统计窗口后继续在顶部菜单栏静默后台统计，不退出应用！
+        // 关闭主统计窗口后继续在顶部菜单栏静默后台统计，不退出应用
         return false
     }
 

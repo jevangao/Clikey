@@ -1,10 +1,11 @@
 import SwiftUI
 
-/// 偏好设置、权限状态与数据导出/清理面板
+/// 偏好设置、系统集成、多配列、跨设备幂等整合与数据导出面板
 struct SettingsView: View {
     @Bindable var appState: AppState
     @Environment(\.dismiss) private var dismiss
     @State private var showingClearConfirm = false
+    @State private var editableDeviceName: String = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -24,6 +25,154 @@ struct SettingsView: View {
             Divider()
 
             Form {
+                Section("系统集成与启动行为") {
+                    Toggle(isOn: $appState.launchAtLogin) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("开机自动启动")
+                            Text("基于 macOS 原生 SMAppService，状态：\(LaunchAtLoginManager.statusDescription)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Toggle(isOn: $appState.startMinimized) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("启动时静默驻留菜单栏")
+                            Text("打开应用后不弹出主统计窗口，安静在后台开始统计。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Toggle(isOn: $appState.hideDockWhenClosed) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("关闭窗口时隐藏 Dock 图标（纯菜单栏模式）")
+                            Text("仅在打开统计面板时显示 Dock 图标，关闭后完全隐身于顶部菜单栏。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Picker("菜单栏显示内容", selection: $appState.menuBarDisplayMode) {
+                        ForEach(MenuBarDisplayMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                }
+
+                Section("键盘配列") {
+                    Picker("物理键盘配列", selection: $appState.selectedLayoutId) {
+                        ForEach(KeyboardLayoutCatalog.all) { layout in
+                            Text("\(layout.name)（\(layout.keyCount)键）").tag(layout.id)
+                        }
+                    }
+                    Text(appState.activeLayout.description)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("跨设备数据整合（macOS & Windows 幂等互通）") {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("本机设备名称")
+                            Text("ID: \(appState.database.localDeviceId.prefix(12))...")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        TextField("设备名称", text: $editableDeviceName)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 170)
+                        Button("保存") {
+                            appState.updateLocalDeviceName(editableDeviceName)
+                        }
+                        .controlSize(.small)
+                        .disabled(editableDeviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("零服务器共享同步目录（推荐多设备使用）")
+                                Text(appState.syncDirectoryPath.isEmpty
+                                     ? "未配置 · 可指定 iCloud Drive / OneDrive / Syncthing 目录，每台设备独立写入 JSON，零冲突且重复同步绝不翻倍"
+                                     : appState.syncDirectoryPath)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer()
+                            Button("选择目录") {
+                                appState.chooseSyncDirectory()
+                            }
+                            .controlSize(.small)
+                        }
+
+                        if !appState.syncDirectoryPath.isEmpty {
+                            HStack(spacing: 8) {
+                                Toggle("每 5 分钟自动后台同步", isOn: $appState.autoSyncEnabled)
+                                    .font(.caption)
+                                Spacer()
+                                Button(appState.isSyncing ? "同步中..." : "立即同步") {
+                                    Task { await appState.syncWithConfiguredDirectory(silent: false) }
+                                }
+                                .controlSize(.small)
+                                .disabled(appState.isSyncing)
+
+                                Button("解除绑定", role: .destructive) {
+                                    appState.clearSyncDirectory()
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("手动合并外部数据库")
+                            Text("直接导入另一台 Mac 或 Windows 的 clikey.sqlite，按设备 ID 幂等取最大值合并。")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("导入 clikey.sqlite...") {
+                            appState.mergeExternalSQLite()
+                        }
+                        .controlSize(.small)
+                    }
+
+                    if !appState.syncedDevices.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("已整合设备（\(appState.syncedDevices.count) 台）")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            ForEach(appState.syncedDevices) { dev in
+                                HStack(spacing: 6) {
+                                    Image(systemName: dev.platform.lowercased() == "windows" ? "desktopcomputer" : "laptopcomputer")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Text(dev.deviceName)
+                                        .font(.caption.weight(.medium))
+                                    if dev.deviceId == appState.database.localDeviceId {
+                                        Text("本机")
+                                            .font(.caption2)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Capsule().fill(Color.accentColor.opacity(0.16)))
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                    Spacer()
+                                    Text(dev.platformDisplayName)
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+
                 Section("采集与省电") {
                     Toggle(isOn: $appState.trackMouseDistance) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -68,7 +217,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("隐私保护机制")
                             .font(.subheadline.weight(.medium))
-                        Text("1. 底层采用只读监听（.listenOnly），绝不拦截或修改按键。\n2. 仅按「日期 + 半小时时段 + 键位」累加计数，不保存按键顺序与字符。\n3. 在系统密码框等安全输入场景下，macOS 会自动屏蔽监听。")
+                        Text("1. 底层采用只读监听（.listenOnly），绝不拦截或修改按键。\n2. 仅按「设备 + 日期 + 半小时时段 + 键位」累加计数，不保存按键顺序与字符。\n3. 在系统密码框等安全输入场景下，macOS 会自动屏蔽监听。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -114,6 +263,9 @@ struct SettingsView: View {
                 }
             }
             .formStyle(.grouped)
+        }
+        .onAppear {
+            editableDeviceName = appState.database.localDeviceName
         }
         .confirmationDialog(
             "确定要清空全部键鼠统计数据吗？",

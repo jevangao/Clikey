@@ -27,6 +27,14 @@ public sealed class WindowsInputMonitor : IDisposable
     private int _smoothScrollAccum;
     // 绝对坐标设备（触控板/数位板）上一次位置
     private (double X, double Y)? _lastAbsolutePos;
+    // 分钟级缓存本地日期与半小时槽位，消除高频事件中的 DateTime.Now 与字符串格式化分配
+    private long _cachedMinuteBucket = -1;
+    private string _cachedDayString = string.Empty;
+    private int _cachedSlot;
+    private TimeSpan _cachedUtcOffset = TimeZoneInfo.Local.GetUtcOffset(DateTime.Now);
+    // 消息循环线程复用非托管缓冲区，消除每次 WM_INPUT 的 AllocHGlobal/FreeHGlobal 开销
+    private nint _rawBuffer;
+    private int _rawBufferCapacity;
 
     private readonly object _lifecycleLock = new();
     private Thread? _workerThread;
@@ -258,6 +266,12 @@ public sealed class WindowsInputMonitor : IDisposable
         {
             UnregisterClass(_windowClassName, hInstance);
         }
+        if (_rawBuffer != nint.Zero)
+        {
+            Marshal.FreeHGlobal(_rawBuffer);
+            _rawBuffer = nint.Zero;
+            _rawBufferCapacity = 0;
+        }
     }
 
     private nint WndProc(nint hWnd, uint msg, nint wParam, nint lParam)
@@ -287,32 +301,53 @@ public sealed class WindowsInputMonitor : IDisposable
             return;
         }
 
-        var buffer = Marshal.AllocHGlobal((int)size);
-        try
+        var required = (int)size;
+        if (_rawBuffer == nint.Zero || _rawBufferCapacity < required)
         {
-            if (GetRawInputData(hRawInput, RID_INPUT, buffer, ref size, headerSize) != size)
+            if (_rawBuffer != nint.Zero)
             {
-                return;
+                Marshal.FreeHGlobal(_rawBuffer);
             }
-
-            var header = Marshal.PtrToStructure<RAWINPUTHEADER>(buffer);
-            var dataPtr = nint.Add(buffer, (int)headerSize);
-
-            if (header.dwType == RIM_TYPEKEYBOARD)
-            {
-                var kb = Marshal.PtrToStructure<RAWKEYBOARD>(dataPtr);
-                HandleKeyboard(kb);
-            }
-            else if (header.dwType == RIM_TYPEMOUSE)
-            {
-                var mouse = Marshal.PtrToStructure<RAWMOUSE>(dataPtr);
-                HandleMouse(mouse);
-            }
+            _rawBufferCapacity = Math.Max(required, 128);
+            _rawBuffer = Marshal.AllocHGlobal(_rawBufferCapacity);
         }
-        finally
+
+        if (GetRawInputData(hRawInput, RID_INPUT, _rawBuffer, ref size, headerSize) != size)
         {
-            Marshal.FreeHGlobal(buffer);
+            return;
         }
+
+        var header = Marshal.PtrToStructure<RAWINPUTHEADER>(_rawBuffer);
+        var dataPtr = nint.Add(_rawBuffer, (int)headerSize);
+
+        if (header.dwType == RIM_TYPEKEYBOARD)
+        {
+            var kb = Marshal.PtrToStructure<RAWKEYBOARD>(dataPtr);
+            HandleKeyboard(kb);
+        }
+        else if (header.dwType == RIM_TYPEMOUSE)
+        {
+            var mouse = Marshal.PtrToStructure<RAWMOUSE>(dataPtr);
+            HandleMouse(mouse);
+        }
+    }
+
+    private (string Day, int Slot) GetCachedDayAndSlotLocked()
+    {
+        var nowUtc = DateTime.UtcNow;
+        var minuteBucket = nowUtc.Ticks / TimeSpan.TicksPerMinute;
+        var offset = TimeZoneInfo.Local.GetUtcOffset(nowUtc);
+        if (minuteBucket == _cachedMinuteBucket && offset == _cachedUtcOffset && _cachedDayString.Length > 0)
+        {
+            return (_cachedDayString, _cachedSlot);
+        }
+
+        var localNow = nowUtc + offset;
+        _cachedMinuteBucket = minuteBucket;
+        _cachedUtcOffset = offset;
+        _cachedDayString = DateSlotHelper.DayString(localNow);
+        _cachedSlot = DateSlotHelper.HalfHourSlot(localNow);
+        return (_cachedDayString, _cachedSlot);
     }
 
     private void HandleKeyboard(in RAWKEYBOARD kb)
@@ -323,10 +358,6 @@ public sealed class WindowsInputMonitor : IDisposable
 
         var keyCode = EventKey.FromWindowsRawKey(kb.VKey, kb.MakeCode, isE0, isE1);
         if (keyCode is null) return;
-
-        var now = DateTime.Now;
-        var day = DateSlotHelper.DayString(now);
-        var slot = DateSlotHelper.HalfHourSlot(now);
 
         lock (_bufferLock)
         {
@@ -343,6 +374,7 @@ public sealed class WindowsInputMonitor : IDisposable
                 return;
             }
 
+            var (day, slot) = GetCachedDayAndSlotLocked();
             _delta.AddKey(day, slot, keyCode);
         }
     }
@@ -355,43 +387,63 @@ public sealed class WindowsInputMonitor : IDisposable
             return;
         }
 
-        var now = DateTime.Now;
-        var day = DateSlotHelper.DayString(now);
-        var slot = DateSlotHelper.HalfHourSlot(now);
-
         lock (_bufferLock)
         {
             if (_paused) return;
 
             var flags = mouse.usButtonFlags;
+            string? cachedDay = null;
+            var cachedSlot = 0;
+
+            (string Day, int Slot) EnsureSlot()
+            {
+                if (cachedDay is null)
+                {
+                    (cachedDay, cachedSlot) = GetCachedDayAndSlotLocked();
+                }
+                return (cachedDay, cachedSlot);
+            }
+
             if ((flags & RI_MOUSE_LEFT_BUTTON_DOWN) != 0)
-                _delta.AddKey(day, slot, EventKey.LeftClick);
+            {
+                var (d, s) = EnsureSlot();
+                _delta.AddKey(d, s, EventKey.LeftClick);
+            }
             if ((flags & RI_MOUSE_RIGHT_BUTTON_DOWN) != 0)
-                _delta.AddKey(day, slot, EventKey.RightClick);
+            {
+                var (d, s) = EnsureSlot();
+                _delta.AddKey(d, s, EventKey.RightClick);
+            }
             if ((flags & RI_MOUSE_MIDDLE_BUTTON_DOWN) != 0)
-                _delta.AddKey(day, slot, EventKey.MiddleClick);
+            {
+                var (d, s) = EnsureSlot();
+                _delta.AddKey(d, s, EventKey.MiddleClick);
+            }
             if ((flags & (RI_MOUSE_BUTTON_4_DOWN | RI_MOUSE_BUTTON_5_DOWN)) != 0)
-                _delta.AddKey(day, slot, EventKey.OtherClick);
+            {
+                var (d, s) = EnsureSlot();
+                _delta.AddKey(d, s, EventKey.OtherClick);
+            }
 
             if ((flags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL)) != 0)
             {
                 var wheelDelta = Math.Abs((short)mouse.usButtonData);
                 if (wheelDelta >= 120)
                 {
-                    // 传统离散滚轮，每格记 1 次
-                    _delta.AddKey(day, slot, EventKey.Scroll);
+                    var (d, s) = EnsureSlot();
+                    _delta.AddKey(d, s, EventKey.Scroll);
                     _smoothScrollAccum = 0;
                 }
                 else if (wheelDelta > 0)
                 {
-                    // 精确触控板或无极滚轮：累计达一格或超过 350ms 记 1 次，过滤惯性噪声
                     var nowMs = Stopwatch.GetTimestamp() * 1000 / Stopwatch.Frequency;
                     _smoothScrollAccum += wheelDelta;
                     if (_smoothScrollAccum >= 120 || nowMs - _lastSmoothScrollTick >= 350)
                     {
                         _smoothScrollAccum = 0;
                         _lastSmoothScrollTick = nowMs;
-                        _delta.AddKey(day, slot, EventKey.Scroll);
+                        var (d, s) = EnsureSlot();
+                        _delta.AddKey(d, s, EventKey.Scroll);
                     }
                 }
             }
@@ -420,7 +472,8 @@ public sealed class WindowsInputMonitor : IDisposable
 
                 if (dist > 0.5 && dist < 400.0)
                 {
-                    _delta.AddDistance(day, slot, dist);
+                    var (d, s) = EnsureSlot();
+                    _delta.AddDistance(d, s, dist);
                 }
             }
         }

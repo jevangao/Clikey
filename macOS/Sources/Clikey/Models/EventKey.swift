@@ -8,6 +8,7 @@ enum InputCategory: String, Codable, Sendable {
 }
 
 /// 统一的键鼠事件标识（只标识物理键位或鼠标动作，绝不记录输入文本或顺序）
+/// 标准 key_code 命名与 Windows 版 100% 一致，支持跨平台数据库与同步快照无缝互通。
 enum EventKey {
     // MARK: - 鼠标事件标识
     static let leftClick = "MouseLeft"
@@ -28,7 +29,31 @@ enum EventKey {
         isMouseKey(keyCode) ? .mouse : .keyboard
     }
 
-    /// 鼠标事件的可读中文名称
+    /// 跨平台等价键位映射（使 macOS 的 Option/Command 与 Windows 的 Alt/Win 在切换配列或跨设备整合时无缝联动）
+    static func crossPlatformAlias(for keyCode: String) -> String? {
+        switch keyCode {
+        case "OptionLeft":   return "AltLeft"
+        case "AltLeft":      return "OptionLeft"
+        case "OptionRight":  return "AltRight"
+        case "AltRight":     return "OptionRight"
+        case "CommandLeft":  return "MetaLeft"
+        case "MetaLeft":     return "CommandLeft"
+        case "CommandRight": return "MetaRight"
+        case "MetaRight":    return "CommandRight"
+        default:             return nil
+        }
+    }
+
+    /// 获取某键位（含跨平台等价别名）在统计表中的有效总次数
+    static func effectiveCount(in keyCounts: [String: Int], for keyCode: String) -> Int {
+        let primary = keyCounts[keyCode] ?? 0
+        if let alias = crossPlatformAlias(for: keyCode), let secondary = keyCounts[alias] {
+            return primary + secondary
+        }
+        return primary
+    }
+
+    /// 鼠标与键盘事件的可读中文名称
     static func displayName(for keyCode: String) -> String {
         switch keyCode {
         case leftClick: return "鼠标左键"
@@ -94,15 +119,18 @@ enum EventKey {
         // 方向键
         123: "ArrowLeft", 124: "ArrowRight", 125: "ArrowDown", 126: "ArrowUp",
 
-        // 功能键 F1 - F12
+        // 功能键 F1 - F19
         122: "F1", 120: "F2", 99: "F3", 118: "F4",
         96: "F5", 97: "F6", 98: "F7", 100: "F8",
         101: "F9", 109: "F10", 103: "F11", 111: "F12",
+        105: "F13", 107: "F14", 113: "F15", 106: "F16",
+        64: "F17", 79: "F18", 80: "F19",
 
         // 常见外接键盘扩展键
+        114: "Insert",
         115: "Home", 119: "End", 116: "PageUp", 121: "PageDown",
         76: "NumpadEnter", 65: "NumpadDecimal", 67: "NumpadMultiply",
-        69: "NumpadAdd", 71: "NumpadClear", 75: "NumpadDivide",
+        69: "NumpadAdd", 71: "NumLock", 75: "NumpadDivide",
         78: "NumpadSubtract", 81: "NumpadEqual",
         82: "Numpad0", 83: "Numpad1", 84: "Numpad2", 85: "Numpad3",
         86: "Numpad4", 87: "Numpad5", 88: "Numpad6", 89: "Numpad7",
@@ -122,6 +150,7 @@ enum EventKey {
         "Minus": "- _", "Equal": "= +",
         "Backspace": "Delete (退格)",
         "ForwardDelete": "Del (前删)",
+        "Insert": "Insert",
         "Tab": "Tab ⇥",
         "BracketLeft": "[ {", "BracketRight": "] }", "Backslash": "\\ |",
         "CapsLock": "Caps Lock ⇪",
@@ -131,14 +160,36 @@ enum EventKey {
         "Space": "Space (空格)",
         "Escape": "Esc",
         "ShiftLeft": "左 Shift ⇧", "ShiftRight": "右 Shift ⇧",
-        "ControlLeft": "Control ⌃", "ControlRight": "右 Control ⌃",
+        "ControlLeft": "左 Control ⌃", "ControlRight": "右 Control ⌃",
         "OptionLeft": "左 Option ⌥", "OptionRight": "右 Option ⌥",
         "CommandLeft": "左 Command ⌘", "CommandRight": "右 Command ⌘",
+        "AltLeft": "左 Alt (Windows)", "AltRight": "右 Alt (Windows)",
+        "MetaLeft": "左 Win (Windows)", "MetaRight": "右 Win (Windows)",
+        "ContextMenu": "菜单键",
         "Fn": "Fn / 🌐",
+        "PrintScreen": "PrtSc",
+        "ScrollLock": "ScrLk",
+        "Pause": "Pause",
+        "Home": "Home", "End": "End", "PageUp": "PgUp", "PageDown": "PgDn",
         "ArrowLeft": "← 左方向", "ArrowRight": "→ 右方向",
         "ArrowUp": "↑ 上方向", "ArrowDown": "↓ 下方向",
         "F1": "F1", "F2": "F2", "F3": "F3", "F4": "F4",
         "F5": "F5", "F6": "F6", "F7": "F7", "F8": "F8",
-        "F9": "F9", "F10": "F10", "F11": "F11", "F12": "F12"
+        "F9": "F9", "F10": "F10", "F11": "F11", "F12": "F12",
+        "F13": "F13", "F14": "F14", "F15": "F15", "F16": "F16",
+        "F17": "F17", "F18": "F18", "F19": "F19",
+        "NumLock": "Num Lock / Clear",
+        "NumpadClear": "小键盘 Clear",
+        "NumpadDivide": "小键盘 /",
+        "NumpadMultiply": "小键盘 *",
+        "NumpadSubtract": "小键盘 -",
+        "NumpadAdd": "小键盘 +",
+        "NumpadEnter": "小键盘 Enter",
+        "NumpadEqual": "小键盘 =",
+        "NumpadDecimal": "小键盘 .",
+        "Numpad0": "小键盘 0", "Numpad1": "小键盘 1", "Numpad2": "小键盘 2",
+        "Numpad3": "小键盘 3", "Numpad4": "小键盘 4", "Numpad5": "小键盘 5",
+        "Numpad6": "小键盘 6", "Numpad7": "小键盘 7", "Numpad8": "小键盘 8",
+        "Numpad9": "小键盘 9"
     ]
 }

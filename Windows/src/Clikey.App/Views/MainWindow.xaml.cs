@@ -29,6 +29,7 @@ public partial class MainWindow : Window
         HourlyChart.AttachState(_state);
 
         SourceInitialized += (_, _) => DwmGlassHelper.ApplyWindowChromeTheme(this, _state.IsDarkTheme);
+        IsVisibleChanged += (_, _) => _state.SetMainWindowVisible(IsVisible);
 
         _state.PropertyChanged += (_, e) =>
         {

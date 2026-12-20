@@ -9,89 +9,56 @@ struct KeyCapLayoutRect: Sendable {
     let glyph: String
 }
 
-/// 键盘热力图纯布局计算（便于测试验证与 Canvas 零开销绘制）
+/// 多配列键盘热力图纯坐标布局计算（支持 65% / 75% / 80% / 98% / 100% / MacBook 78 键）
 enum KeyboardHeatmapLayoutEngine {
-    static let keySpacing: CGFloat = 6
-    static let rowSpacing: CGFloat = 6
+    static let keyGapRatio: CGFloat = 0.095
     static let deckPadding: CGFloat = 14
 
+    /// 兼容旧调用（默认使用 MacBook 78 键布局）
     static func computeKeyRects(in size: CGSize) -> [KeyCapLayoutRect] {
-        let innerWidth = max(size.width - deckPadding * 2, 320)
-        let innerHeight = max(size.height - deckPadding * 2, 160)
-        let unitSize = computeUnitSize(availableWidth: innerWidth)
+        computeKeyRects(for: KeyboardLayoutCatalog.macBook78, in: size)
+    }
 
-        let totalHeightScale = MacBookKeyboardLayout.rows.reduce(0.0) { $0 + $1.heightScale }
-        let totalRowGaps = CGFloat(max(0, MacBookKeyboardLayout.rows.count - 1)) * rowSpacing
-        let baseRowUnitHeight = min(unitSize, max(20, (innerHeight - totalRowGaps) / CGFloat(totalHeightScale)))
-        let totalKeyboardHeight = CGFloat(totalHeightScale) * baseRowUnitHeight + totalRowGaps
+    static func computeKeyRects(for layout: KeyboardLayoutDefinition, in size: CGSize) -> [KeyCapLayoutRect] {
+        let innerWidth = max(size.width - deckPadding * 2, 260)
+        let innerHeight = max(size.height - deckPadding * 2, 140)
 
-        var y = max(deckPadding, (size.height - totalKeyboardHeight) * 0.5)
+        let unitByW = innerWidth / CGFloat(layout.totalWidthUnits)
+        let unitByH = innerHeight / CGFloat(layout.totalHeightUnits)
+        let unit = max(14, min(unitByW, unitByH))
+
+        let totalW = CGFloat(layout.totalWidthUnits) * unit
+        let totalH = CGFloat(layout.totalHeightUnits) * unit
+        let originX = max(deckPadding, (size.width - totalW) * 0.5)
+        let originY = max(deckPadding, (size.height - totalH) * 0.5)
+        let gap = max(2.2, min(5.5, unit * keyGapRatio))
+
         var result: [KeyCapLayoutRect] = []
-        result.reserveCapacity(78)
+        result.reserveCapacity(layout.keys.count)
 
-        for row in MacBookKeyboardLayout.rows {
-            let rowHeight = baseRowUnitHeight * CGFloat(row.heightScale)
-            let compact = row.heightScale < 0.8
-
-            let itemWidths: [CGFloat] = row.items.map { item in
-                keyWidth(units: item.widthUnits, unitSize: unitSize, row: row)
-            }
-            let rowTotalWidth = itemWidths.reduce(0, +) + CGFloat(max(0, row.items.count - 1)) * keySpacing
-            var x = max(deckPadding, (size.width - rowTotalWidth) * 0.5)
-
-            for (idx, item) in row.items.enumerated() {
-                let width = itemWidths[idx]
-                switch item {
-                case .single(let spec):
-                    result.append(
-                        KeyCapLayoutRect(
-                            spec: spec,
-                            rect: CGRect(x: x, y: y, width: width, height: rowHeight),
-                            compact: compact,
-                            cornerRadius: compact ? 6 : 8.5,
-                            glyph: displayGlyph(for: spec)
-                        )
-                    )
-                case .stackedArrows(let top, let bottom):
-                    let halfHeight = max((rowHeight - 4) / 2, 13)
-                    result.append(
-                        KeyCapLayoutRect(
-                            spec: top,
-                            rect: CGRect(x: x, y: y, width: width, height: halfHeight),
-                            compact: true,
-                            cornerRadius: 6,
-                            glyph: displayGlyph(for: top)
-                        )
-                    )
-                    result.append(
-                        KeyCapLayoutRect(
-                            spec: bottom,
-                            rect: CGRect(x: x, y: y + halfHeight + 4, width: width, height: halfHeight),
-                            compact: true,
-                            cornerRadius: 6,
-                            glyph: displayGlyph(for: bottom)
-                        )
-                    )
-                }
-                x += width + keySpacing
-            }
-
-            y += rowHeight + rowSpacing
+        for spec in layout.keys {
+            let rawX = originX + CGFloat(spec.x) * unit
+            let rawY = originY + CGFloat(spec.y) * unit
+            let rawW = CGFloat(spec.widthUnits) * unit
+            let rawH = CGFloat(spec.heightUnits) * unit
+            let rect = CGRect(
+                x: rawX + gap * 0.5,
+                y: rawY + gap * 0.5,
+                width: max(8, rawW - gap),
+                height: max(8, rawH - gap)
+            )
+            let compact = spec.isCompact || spec.heightUnits < 0.78
+            let radius: CGFloat = compact ? max(4, min(6, unit * 0.12)) : max(5, min(8.5, unit * 0.16))
+            result.append(KeyCapLayoutRect(
+                spec: spec,
+                rect: rect,
+                compact: compact,
+                cornerRadius: radius,
+                glyph: displayGlyph(for: spec)
+            ))
         }
 
         return result
-    }
-
-    static func computeUnitSize(availableWidth: CGFloat) -> CGFloat {
-        let maxGaps = CGFloat(13) * keySpacing
-        return max(20, (availableWidth - maxGaps) / CGFloat(MacBookKeyboardLayout.totalWidthUnits))
-    }
-
-    static func keyWidth(units: Double, unitSize: CGFloat, row: KeyboardRow) -> CGFloat {
-        let referenceItems = 14
-        let extraGapPool = CGFloat(referenceItems - row.items.count) * keySpacing
-        let extraPerUnit = extraGapPool / CGFloat(MacBookKeyboardLayout.totalWidthUnits)
-        return CGFloat(units) * (unitSize + extraPerUnit)
     }
 
     static func displayGlyph(for spec: KeyCapSpec) -> String {
@@ -108,9 +75,11 @@ enum KeyboardHeatmapLayoutEngine {
     }
 }
 
-/// MacBook 78 键 ANSI 实体键盘热力图（双层硬件加速 Canvas，悬停零重绘底层键帽）
+/// 跨平台多配列实体键盘热力图（双层硬件加速 Canvas，悬停零重绘底层键帽）
 struct KeyboardHeatmapView: View {
     let summary: UsageSummary
+    let layout: KeyboardLayoutDefinition
+    @Binding var selectedLayoutId: KeyboardLayoutId
     @Binding var scaleMode: HeatmapScaleMode
     @Binding var palette: HeatmapPalette
     @Binding var selectedKeyCode: String?
@@ -122,17 +91,35 @@ struct KeyboardHeatmapView: View {
         hoveredKeyCode ?? selectedKeyCode
     }
 
+    private var effectiveMaxKeyCount: Int {
+        var m = summary.maxKeyCount
+        for spec in layout.keys {
+            let c = summary.effectiveKeyCount(for: spec.keyCode)
+            if c > m { m = c }
+        }
+        return m
+    }
+
+    private var litCountInCurrentLayout: Int {
+        layout.keys.reduce(0) { partial, spec in
+            partial + (summary.effectiveKeyCount(for: spec.keyCode) > 0 ? 1 : 0)
+        }
+    }
+
     var body: some View {
+        let maxEffective = effectiveMaxKeyCount
+
         VStack(alignment: .leading, spacing: 14) {
-            headerBar
+            headerBar(maxEffective: maxEffective)
 
             GeometryReader { geo in
-                let keyRects = KeyboardHeatmapLayoutEngine.computeKeyRects(in: geo.size)
+                let keyRects = KeyboardHeatmapLayoutEngine.computeKeyRects(for: layout, in: geo.size)
 
                 ZStack {
                     KeyboardHeatmapCanvas(
+                        layout: layout,
                         keyCounts: summary.keyCounts,
-                        maxKeyCount: summary.maxKeyCount,
+                        maxKeyCount: maxEffective,
                         scaleMode: scaleMode,
                         palette: palette,
                         selectedKeyCode: selectedKeyCode,
@@ -142,6 +129,7 @@ struct KeyboardHeatmapView: View {
 
                     if let hoveredKeyCode {
                         KeyboardHoverCanvas(
+                            layout: layout,
                             hoveredKeyCode: hoveredKeyCode,
                             colorScheme: colorScheme
                         )
@@ -166,18 +154,18 @@ struct KeyboardHeatmapView: View {
                     selectedKeyCode = (selectedKeyCode == hit) ? nil : hit
                 }
             }
-            .aspectRatio(2.62, contentMode: .fit)
-            .frame(minHeight: 256, maxHeight: 350)
+            .aspectRatio(max(2.35, min(3.7, layout.aspectRatio)), contentMode: .fit)
+            .frame(minHeight: 248, maxHeight: 350)
 
-            footerLegend
+            footerLegend(maxEffective: maxEffective)
         }
         .frostedCard(cornerRadius: 22, padding: 20)
     }
 
     // MARK: - 顶部控制与固定占位详情胶囊（悬停进出零布局抖动）
 
-    private var headerBar: some View {
-        HStack(alignment: .center, spacing: 12) {
+    private func headerBar(maxEffective: Int) -> some View {
+        HStack(alignment: .center, spacing: 10) {
             HStack(spacing: 10) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -201,7 +189,7 @@ struct KeyboardHeatmapView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("键盘热力图")
                         .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    Text("悬停查看详情 · 点击键帽可筛选其 24 小时节奏")
+                    Text("悬停查看详情 · 点击键帽筛选 24 小时节奏")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -209,26 +197,58 @@ struct KeyboardHeatmapView: View {
 
             Spacer(minLength: 8)
 
-            // 固定占位的实时键帽信息胶囊，避免鼠标进出键盘时顶栏发生重排抖动
-            inspectKeyPillSlot
+            inspectKeyPillSlot(maxEffective: maxEffective)
                 .frame(height: 30)
 
             HStack(spacing: 8) {
+                layoutSwitcher
                 paletteSwitcher
                 scaleModeSwitcher
             }
         }
     }
 
+    private var layoutSwitcher: some View {
+        Menu {
+            ForEach(KeyboardLayoutCatalog.all) { item in
+                Button {
+                    selectedLayoutId = item.id
+                } label: {
+                    if item.id == selectedLayoutId {
+                        Label("\(item.name)（\(item.keyCount)键）", systemImage: "checkmark")
+                    } else {
+                        Text("\(item.name)（\(item.keyCount)键）")
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "keyboard")
+                    .font(.caption2)
+                Text(layout.shortName)
+                    .font(.caption.weight(.medium))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .liquidGlassCapsule(interactive: true)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("切换物理键盘配列（兼容外接 65%/75%/87/98/104 键盘）")
+    }
+
     @ViewBuilder
-    private var inspectKeyPillSlot: some View {
+    private func inspectKeyPillSlot(maxEffective: Int) -> some View {
         if let keyCode = activeInspectKey {
-            let count = summary.keyCounts[keyCode] ?? 0
+            let count = summary.effectiveKeyCount(for: keyCode)
             let total = max(summary.totalKeystrokes, 1)
             let percent = Double(count) / Double(total) * 100.0
             let intensity = HeatmapIntensityHelper.normalizedIntensity(
                 for: count,
-                maxKeyCount: summary.maxKeyCount,
+                maxKeyCount: maxEffective,
                 scaleMode: scaleMode
             )
             let dotColor = intensity > 0 ? palette.heatColor(for: intensity) : Color.secondary.opacity(0.5)
@@ -344,9 +364,9 @@ struct KeyboardHeatmapView: View {
         .help(mode.rawValue)
     }
 
-    // MARK: - 底部丝滑连续渐变图例
+    // MARK: - 底部连续渐变图例
 
-    private var footerLegend: some View {
+    private func footerLegend(maxEffective: Int) -> some View {
         HStack(spacing: 10) {
             Text("热度阶梯")
                 .font(.caption)
@@ -376,7 +396,7 @@ struct KeyboardHeatmapView: View {
                         .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.18 : 0.65), lineWidth: 0.6)
                 )
 
-            Text(summary.maxKeyCount > 0 ? "\(summary.maxKeyCount.formatted()) 次" : "峰值")
+            Text(maxEffective > 0 ? "\(maxEffective.formatted()) 次" : "峰值")
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
 
@@ -386,12 +406,12 @@ struct KeyboardHeatmapView: View {
                 Image(systemName: "sparkles")
                     .font(.caption2)
                     .foregroundStyle(palette.accentColor)
-                Text("已点亮 \(summary.triggeredKeyCount) / 78 键")
+                Text("已点亮 \(litCountInCurrentLayout) / \(layout.keyCount) 键")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
                 Text("·")
                     .foregroundStyle(.tertiary)
-                Text(palette.rawValue)
+                Text(layout.name)
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
@@ -399,9 +419,10 @@ struct KeyboardHeatmapView: View {
     }
 }
 
-// MARK: - 底层 78 键全量静态绘制层（隔离 hoveredKeyCode，悬停移动时不触发任何重绘）
+// MARK: - 底层全量静态绘制层（隔离 hoveredKeyCode，悬停移动时不触发任何重绘）
 
 private struct KeyboardHeatmapCanvas: View, Equatable {
+    let layout: KeyboardLayoutDefinition
     let keyCounts: [String: Int]
     let maxKeyCount: Int
     let scaleMode: HeatmapScaleMode
@@ -410,6 +431,7 @@ private struct KeyboardHeatmapCanvas: View, Equatable {
     let colorScheme: ColorScheme
 
     nonisolated static func == (lhs: KeyboardHeatmapCanvas, rhs: KeyboardHeatmapCanvas) -> Bool {
+        lhs.layout.id == rhs.layout.id &&
         lhs.keyCounts == rhs.keyCounts &&
         lhs.maxKeyCount == rhs.maxKeyCount &&
         lhs.scaleMode == rhs.scaleMode &&
@@ -422,7 +444,7 @@ private struct KeyboardHeatmapCanvas: View, Equatable {
         Canvas { context, size in
             drawDeck(context: &context, size: size)
 
-            let keyRects = KeyboardHeatmapLayoutEngine.computeKeyRects(in: size)
+            let keyRects = KeyboardHeatmapLayoutEngine.computeKeyRects(for: layout, in: size)
             for item in keyRects {
                 drawKeyCap(item, context: &context)
             }
@@ -462,17 +484,17 @@ private struct KeyboardHeatmapCanvas: View, Equatable {
     }
 
     private func drawKeyCap(_ item: KeyCapLayoutRect, context: inout GraphicsContext) {
-        let count = keyCounts[item.spec.keyCode] ?? 0
+        let count = EventKey.effectiveCount(in: keyCounts, for: item.spec.keyCode)
         let intensity = HeatmapIntensityHelper.normalizedIntensity(
             for: count,
             maxKeyCount: maxKeyCount,
             scaleMode: scaleMode
         )
         let isSelected = selectedKeyCode == item.spec.keyCode
+            || (selectedKeyCode != nil && EventKey.crossPlatformAlias(for: item.spec.keyCode) == selectedKeyCode)
         let rect = item.rect
         let path = Path(roundedRect: rect, cornerRadius: item.cornerRadius, style: .continuous)
 
-        // 1. 键帽渐变填充
         let fillGradient = keyCapFillGradient(intensity: intensity)
         context.fill(
             path,
@@ -483,7 +505,6 @@ private struct KeyboardHeatmapCanvas: View, Equatable {
             )
         )
 
-        // 2. 键帽边框
         let strokeWidth: CGFloat = isSelected ? 2.0 : 0.8
         let strokeRect = rect.insetBy(dx: strokeWidth * 0.5, dy: strokeWidth * 0.5)
         let strokePath = Path(
@@ -502,7 +523,6 @@ private struct KeyboardHeatmapCanvas: View, Equatable {
             lineWidth: strokeWidth
         )
 
-        // 3. 键帽文字与次数角标
         let textColor = labelColor(intensity: intensity)
         drawKeyCapLabels(item, count: count, textColor: textColor, context: &context)
     }
@@ -515,24 +535,35 @@ private struct KeyboardHeatmapCanvas: View, Equatable {
     ) {
         let rect = item.rect
         let glyph = item.glyph
+        let smallKey = rect.width < 34 || rect.height < 30
 
-        if item.compact {
+        if item.compact || smallKey {
+            let mainFontSize: CGFloat = glyph.count > 3 ? 7.8 : (rect.width < 32 ? 8.5 : 9.5)
             let mainText = Text(glyph)
-                .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                .font(.system(size: mainFontSize, weight: .medium, design: .rounded))
                 .foregroundColor(textColor)
             let resolvedMain = context.resolve(mainText)
-            let mainSize = resolvedMain.measure(in: rect.size)
 
-            if count > 0 && rect.width >= 46 {
-                let countText = Text(HeatmapIntensityHelper.shortCount(count))
-                    .font(.system(size: 8, weight: .semibold, design: .monospaced))
-                    .foregroundColor(textColor.opacity(0.84))
-                let resolvedCount = context.resolve(countText)
-                let countSize = resolvedCount.measure(in: rect.size)
+            if count > 0 && rect.height >= 26 {
+                context.draw(resolvedMain, at: CGPoint(x: rect.midX, y: rect.midY - 4.5), anchor: .center)
+                let countResolved = context.resolve(
+                    Text(HeatmapIntensityHelper.shortCount(count))
+                        .font(.system(size: 7.5, weight: .semibold, design: .monospaced))
+                        .foregroundColor(textColor.opacity(0.84))
+                )
+                context.draw(countResolved, at: CGPoint(x: rect.midX, y: rect.maxY - 2.5), anchor: .bottom)
+            } else if count > 0 && rect.width >= 44 {
+                let mainSize = resolvedMain.measure(in: rect.size)
+                let countResolved = context.resolve(
+                    Text(HeatmapIntensityHelper.shortCount(count))
+                        .font(.system(size: 7.8, weight: .semibold, design: .monospaced))
+                        .foregroundColor(textColor.opacity(0.84))
+                )
+                let countSize = countResolved.measure(in: rect.size)
                 let totalW = mainSize.width + 3 + countSize.width
                 let startX = rect.midX - totalW * 0.5
                 context.draw(resolvedMain, at: CGPoint(x: startX + mainSize.width * 0.5, y: rect.midY), anchor: .center)
-                context.draw(resolvedCount, at: CGPoint(x: startX + mainSize.width + 3 + countSize.width * 0.5, y: rect.midY), anchor: .center)
+                context.draw(countResolved, at: CGPoint(x: startX + mainSize.width + 3 + countSize.width * 0.5, y: rect.midY), anchor: .center)
             } else {
                 context.draw(resolvedMain, at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)
             }
@@ -541,16 +572,16 @@ private struct KeyboardHeatmapCanvas: View, Equatable {
 
         switch item.spec.alignment {
         case .center:
-            let yOffset: CGFloat = count > 0 ? -4 : 0
-            if let sub = item.spec.subLabel, !glyph.isEmpty {
+            let yOffset: CGFloat = count > 0 ? -4.5 : 0
+            if let sub = item.spec.subLabel, !glyph.isEmpty, rect.height >= 36 {
                 let subResolved = context.resolve(
                     Text(sub)
-                        .font(.system(size: 8.5, weight: .regular))
+                        .font(.system(size: 8.0, weight: .regular))
                         .foregroundColor(textColor.opacity(0.62))
                 )
                 let mainResolved = context.resolve(
                     Text(glyph)
-                        .font(.system(size: glyph.count > 2 ? 10.5 : 13, weight: .semibold, design: .rounded))
+                        .font(.system(size: glyph.count > 2 ? 10 : 12.5, weight: .semibold, design: .rounded))
                         .foregroundColor(textColor)
                 )
                 let subSize = subResolved.measure(in: rect.size)
@@ -562,7 +593,7 @@ private struct KeyboardHeatmapCanvas: View, Equatable {
             } else if !glyph.isEmpty {
                 let mainResolved = context.resolve(
                     Text(glyph)
-                        .font(.system(size: glyph.count > 2 ? 10.5 : 13, weight: .semibold, design: .rounded))
+                        .font(.system(size: glyph.count > 2 ? 10 : 12.5, weight: .semibold, design: .rounded))
                         .foregroundColor(textColor)
                 )
                 context.draw(mainResolved, at: CGPoint(x: rect.midX, y: rect.midY + yOffset), anchor: .center)
@@ -571,44 +602,44 @@ private struct KeyboardHeatmapCanvas: View, Equatable {
             if count > 0 {
                 let countResolved = context.resolve(
                     Text(HeatmapIntensityHelper.shortCount(count))
-                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 8.2, weight: .semibold, design: .monospaced))
                         .foregroundColor(textColor.opacity(0.86))
                 )
-                context.draw(countResolved, at: CGPoint(x: rect.midX, y: rect.maxY - 3.5), anchor: .bottom)
+                context.draw(countResolved, at: CGPoint(x: rect.midX, y: rect.maxY - 3.0), anchor: .bottom)
             }
 
         case .bottomLeading:
             let mainResolved = context.resolve(
                 Text(glyph)
-                    .font(.system(size: glyph.count == 1 ? 13 : 10, weight: .medium, design: .rounded))
+                    .font(.system(size: glyph.count == 1 ? 12.5 : 9.8, weight: .medium, design: .rounded))
                     .foregroundColor(textColor)
             )
-            context.draw(mainResolved, at: CGPoint(x: rect.minX + 7, y: rect.maxY - 5), anchor: .bottomLeading)
+            context.draw(mainResolved, at: CGPoint(x: rect.minX + 6, y: rect.maxY - 4.5), anchor: .bottomLeading)
 
             if count > 0 {
                 let countResolved = context.resolve(
                     Text(HeatmapIntensityHelper.shortCount(count))
-                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 8.2, weight: .semibold, design: .monospaced))
                         .foregroundColor(textColor.opacity(0.86))
                 )
-                context.draw(countResolved, at: CGPoint(x: rect.maxX - 6, y: rect.minY + 4.5), anchor: .topTrailing)
+                context.draw(countResolved, at: CGPoint(x: rect.maxX - 5.5, y: rect.minY + 4), anchor: .topTrailing)
             }
 
         case .bottomTrailing:
             let mainResolved = context.resolve(
                 Text(glyph)
-                    .font(.system(size: glyph.count == 1 ? 13 : 10, weight: .medium, design: .rounded))
+                    .font(.system(size: glyph.count == 1 ? 12.5 : 9.8, weight: .medium, design: .rounded))
                     .foregroundColor(textColor)
             )
-            context.draw(mainResolved, at: CGPoint(x: rect.maxX - 7, y: rect.maxY - 5), anchor: .bottomTrailing)
+            context.draw(mainResolved, at: CGPoint(x: rect.maxX - 6, y: rect.maxY - 4.5), anchor: .bottomTrailing)
 
             if count > 0 {
                 let countResolved = context.resolve(
                     Text(HeatmapIntensityHelper.shortCount(count))
-                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 8.2, weight: .semibold, design: .monospaced))
                         .foregroundColor(textColor.opacity(0.86))
                 )
-                context.draw(countResolved, at: CGPoint(x: rect.minX + 6, y: rect.minY + 4.5), anchor: .topLeading)
+                context.draw(countResolved, at: CGPoint(x: rect.minX + 5.5, y: rect.minY + 4), anchor: .topLeading)
             }
         }
     }
@@ -669,12 +700,13 @@ private struct KeyboardHeatmapCanvas: View, Equatable {
 // MARK: - 独立轻量悬停高亮覆盖层（仅重绘单个悬停键帽）
 
 private struct KeyboardHoverCanvas: View {
+    let layout: KeyboardLayoutDefinition
     let hoveredKeyCode: String
     let colorScheme: ColorScheme
 
     var body: some View {
         Canvas { context, size in
-            let rects = KeyboardHeatmapLayoutEngine.computeKeyRects(in: size)
+            let rects = KeyboardHeatmapLayoutEngine.computeKeyRects(for: layout, in: size)
             guard let target = rects.first(where: { $0.spec.keyCode == hoveredKeyCode }) else { return }
 
             let path = Path(roundedRect: target.rect, cornerRadius: target.cornerRadius, style: .continuous)

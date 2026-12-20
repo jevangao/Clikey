@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  macos-test-and-build:
+    name: macOS (Swift 6 Test & Release Build)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Swift version
+        run: swift --version
+
+      - name: Run macOS unit tests
+        working-directory: macOS
+        run: swift test
+
+      - name: Build macOS release binary
+        working-directory: macOS
+        run: swift build -c release
+
+  windows-test-and-build:
+    name: Windows (.NET 8 Test & Publish)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore & run unit tests
+        run: dotnet test Windows/Clikey.sln -c Release --verbosity normal
+
+      - name: Publish Windows single-file executable
+        shell: pwsh
+        run: ./Windows/Scripts/publish_windows.ps1 -Configuration Release -Runtime win-x64

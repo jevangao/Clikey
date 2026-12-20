@@ -31,6 +31,8 @@ public sealed class AppSettings
 
     public ThemePreference ThemePreference { get; set; } = ThemePreference.System;
     public bool LaunchAtStartup { get; set; } = false;
+    public string SyncDirectoryPath { get; set; } = string.Empty;
+    public bool AutoSyncEnabled { get; set; } = true;
 }
 
 public static class AppSettingsStore

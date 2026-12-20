@@ -140,6 +140,7 @@ struct MenuBarPopoverView: View {
             // 快捷操作按钮
             VStack(spacing: 8) {
                 Button {
+                    NSApp.setActivationPolicy(.regular)
                     NSApp.activate(ignoringOtherApps: true)
                     openWindow(id: "dashboard")
                 } label: {
@@ -152,6 +153,20 @@ struct MenuBarPopoverView: View {
                 .tint(palette.accentColor)
 
                 HStack(spacing: 8) {
+                    if !appState.syncDirectoryPath.isEmpty {
+                        Button {
+                            Task { await appState.syncWithConfiguredDirectory(silent: false) }
+                        } label: {
+                            Label(appState.isSyncing ? "同步中" : "同步", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.caption.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                        }
+                        .buttonStyle(.plain)
+                        .liquidGlassCapsule(interactive: true)
+                        .disabled(appState.isSyncing)
+                    }
+
                     Button {
                         Task { await appState.flushNow() }
                     } label: {

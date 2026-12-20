@@ -1,0 +1,103 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.1.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS Universal App
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Universal Clikey.app
+        working-directory: macOS
+        run: |
+          chmod +x Scripts/bundle_app.sh
+          ./Scripts/bundle_app.sh --universal
+
+      - name: Package ZIP & SHA256
+        working-directory: macOS/build
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent Clikey.app Clikey-macOS-universal.zip
+          shasum -a 256 Clikey-macOS-universal.zip > Clikey-macOS-universal.zip.sha256
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: clikey-macos
+          path: |
+            macOS/build/Clikey-macOS-universal.zip
+            macOS/build/Clikey-macOS-universal.zip.sha256
+
+  build-windows:
+    name: Build Windows Single-File Executables
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Run tests before publish
+        run: dotnet test Windows/Clikey.sln -c Release
+
+      - name: Publish win-x64 self-contained & portable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          ./Windows/Scripts/publish_windows.ps1 -Configuration Release -Runtime win-x64 -SelfContained
+          Copy-Item Windows/publish/Clikey.exe dist/Clikey-Windows-x64-standalone.exe
+
+          ./Windows/Scripts/publish_windows.ps1 -Configuration Release -Runtime win-x64
+          Copy-Item Windows/publish/Clikey.exe dist/Clikey-Windows-x64-portable.exe
+
+          ./Windows/Scripts/publish_windows.ps1 -Configuration Release -Runtime win-arm64 -SelfContained
+          Copy-Item Windows/publish/Clikey.exe dist/Clikey-Windows-arm64-standalone.exe
+
+          Get-ChildItem dist/*.exe | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)" | Out-File -FilePath "$($_.FullName).sha256" -Encoding ascii
+          }
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: clikey-windows
+          path: dist/*
+
+  publish-release:
+    name: Create GitHub Release
+    needs: [ build-macos, build-windows ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: release-assets/*

@@ -4,15 +4,28 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Clikey"
 BUNDLE_ID="com.clikey.app"
-VERSION="1.0.0"
-BUILD_CONFIG="${1:-release}"
+VERSION="1.1.0"
+BUILD_CONFIG="release"
+UNIVERSAL_BUILD="${CLIKEY_UNIVERSAL:-0}"
+
+for arg in "$@"; do
+    case "$arg" in
+        --universal) UNIVERSAL_BUILD="1" ;;
+        debug|release) BUILD_CONFIG="$arg" ;;
+    esac
+done
 
 cd "$ROOT_DIR"
 
-echo "==> 1. 使用 Swift Package Manager 编译 (${BUILD_CONFIG})..."
 SWIFT_FLAGS=()
 if [[ -n "${CLIKEY_SWIFT_EXTRA_FLAGS:-}" ]]; then
     read -r -a SWIFT_FLAGS <<< "${CLIKEY_SWIFT_EXTRA_FLAGS}"
+fi
+if [[ "$UNIVERSAL_BUILD" == "1" ]]; then
+    echo "==> 1. 使用 Swift Package Manager 编译 Universal Binary (${BUILD_CONFIG}: arm64 + x86_64)..."
+    SWIFT_FLAGS+=(--arch arm64 --arch x86_64)
+else
+    echo "==> 1. 使用 Swift Package Manager 编译 (${BUILD_CONFIG})..."
 fi
 
 swift build -c "$BUILD_CONFIG" "${SWIFT_FLAGS[@]}"
@@ -59,7 +72,7 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

@@ -146,8 +146,53 @@
                                Text="1. 底层基于 Win32 只读 Raw Input API（非 WH_KEYBOARD_LL 全局拦截钩子），绝不拦截、篡改或拖慢任何输入。&#x0a;2. 仅按「日期 + 半小时槽位 + 物理键位」本地累加次数，绝不记录输入顺序、明文字符或上传网络。&#x0a;3. 与 macOS 版共用标准 SQLite 表结构与键码规范，支持跨端导出与合并。"/>
                 </Border>
 
-                <!-- 5. 数据存储、导出与跨端合并 -->
-                <TextBlock x:Name="SecDataTitle" Text="数据存储与跨平台互通" FontSize="12" FontWeight="SemiBold" Margin="4,0,0,8"/>
+                <!-- 5. 跨设备数据整合与零服务器同步 -->
+                <TextBlock x:Name="SecSyncTitle" Text="跨设备数据整合（macOS &amp; Windows 幂等互通）" FontSize="12" FontWeight="SemiBold" Margin="4,0,0,8"/>
+                <Border x:Name="CardSync" CornerRadius="14" BorderThickness="1" Padding="16" Margin="0,0,0,16">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="0,0,10,0">
+                                <TextBlock x:Name="DeviceNameLabel" Text="本机设备名称" FontSize="13" FontWeight="Medium"/>
+                                <TextBlock x:Name="DeviceIdText" FontSize="10.5" FontFamily="Consolas" Margin="0,2,0,0"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBox x:Name="DeviceNameBox" Width="150" Height="26" VerticalContentAlignment="Center" Padding="6,2" Margin="0,0,6,0"/>
+                                <Button x:Name="SaveDeviceNameBtn" Content="保存" Click="SaveDeviceNameBtn_Click" Padding="10,3" FontSize="11.5" Cursor="Hand"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="0,0,10,0">
+                                <TextBlock x:Name="SyncDirLabel" Text="共享同步目录（推荐多设备使用）" FontSize="13" FontWeight="Medium"/>
+                                <TextBlock x:Name="SyncDirPathText" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                            </StackPanel>
+                            <Button x:Name="ChooseSyncDirBtn" Grid.Column="1" Content="选择目录" Click="ChooseSyncDirBtn_Click"
+                                    VerticalAlignment="Center" Padding="10,4" FontSize="11.5" Cursor="Hand"/>
+                        </Grid>
+
+                        <WrapPanel Margin="0,0,0,10">
+                            <CheckBox x:Name="AutoSyncCheck" Content="每 5 分钟自动后台同步" FontSize="12" Margin="0,4,14,4"
+                                      Checked="AutoSyncCheck_Changed" Unchecked="AutoSyncCheck_Changed" Cursor="Hand"/>
+                            <Button x:Name="SyncNowBtn" Content="立即同步" Click="SyncNowBtn_Click"
+                                    Padding="11,4" Margin="0,0,8,4" FontSize="11.5" Cursor="Hand"/>
+                            <Button x:Name="ClearSyncDirBtn" Content="解除绑定" Click="ClearSyncDirBtn_Click"
+                                    Padding="10,4" Margin="0,0,0,4" FontSize="11.5" Cursor="Hand"/>
+                        </WrapPanel>
+
+                        <TextBlock x:Name="SyncedDevicesSummaryText" FontSize="11.5" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- 6. 数据存储、导出与跨端合并 -->
+                <TextBlock x:Name="SecDataTitle" Text="数据存储与导入导出" FontSize="12" FontWeight="SemiBold" Margin="4,0,0,8"/>
                 <Border x:Name="CardData" CornerRadius="14" BorderThickness="1" Padding="16">
                     <StackPanel>
                         <Grid Margin="0,0,0,12">
