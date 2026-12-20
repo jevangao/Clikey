@@ -15,6 +15,7 @@ $outDir = Join-Path $winRoot "publish"
 Write-Host "==> 正在构建 Clikey Windows ($Configuration, $Runtime, SelfContained=$SelfContained)..."
 
 $selfContainedArg = if ($SelfContained) { "true" } else { "false" }
+$compressionArg = if ($SelfContained) { "true" } else { "false" }
 
 dotnet publish $appProj `
     -c $Configuration `
@@ -22,7 +23,7 @@ dotnet publish $appProj `
     --self-contained $selfContainedArg `
     -p:PublishSingleFile=true `
     -p:IncludeNativeLibrariesForSelfExtract=true `
-    -p:EnableCompressionInSingleFile=true `
+    -p:EnableCompressionInSingleFile=$compressionArg `
     -o $outDir
 
 if ($LASTEXITCODE -ne 0) {

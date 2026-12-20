@@ -35,6 +35,7 @@
 - **Windows 事件热路径零分配优化**：`WindowsInputMonitor` 改为复用消息循环线程私有非托管缓冲区（消除每次 `WM_INPUT` 的 `AllocHGlobal`/`FreeHGlobal`），并同步采用事件前置过滤 + 分钟级本地日期槽位缓存。
 - **Windows 刷盘与后台降载同步**：`AppState.FlushNowAsync` 改为防重入并直接增量合并内存基线（免去每 30 秒全查 3 次 SQLite），主窗口隐藏在系统托盘时跳过完整 `DisplayedSummary` 重建。
 - **macOS 并发与休眠唤醒加固**：为 `AppState.flushNow()` 增加防重入保护；新增 `NSWorkspace.didWakeNotification` 监听，系统休眠唤醒后主动自检并恢复 `CGEventTap` 监听。
+- **Windows 便携单文件发布脚本修复**：修复 `Windows/Scripts/publish_windows.ps1` 在非 `-SelfContained` 便携模式下启用 `EnableCompressionInSingleFile=true` 触发 `NETSDK1176` 的构建失败问题。
 - **单元测试扩充**：macOS（11 项）与 Windows 核心测试套件均补充幂等重复合并（3 次导入不翻倍）、零冲突目录双向同步、6 套配列几何校验、人体工学统计与分享海报生成用例。
 
 ---
