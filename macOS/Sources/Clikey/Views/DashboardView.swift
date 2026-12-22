@@ -44,6 +44,10 @@ struct DashboardView: View {
                             .liquidGlassCapsule(tint: .green.opacity(0.24))
                         }
 
+                        if appState.shouldShowUpdateBanner {
+                            updateBanner
+                        }
+
                         // 顶部 KPI 卡片行（单日模式附带较昨日环比徽章）
                         KpiCardsRowView(
                             summary: appState.displayedSummary,
@@ -217,11 +221,20 @@ struct DashboardView: View {
                         Task { await appState.flushNow() }
                     }
 
-                    toolbarIconButton(
-                        systemName: "gearshape.fill",
-                        help: "偏好设置、跨设备整合与数据导出"
-                    ) {
-                        showingSettingsSheet = true
+                    ZStack(alignment: .topTrailing) {
+                        toolbarIconButton(
+                            systemName: "gearshape.fill",
+                            help: "偏好设置、跨设备整合与软件更新"
+                        ) {
+                            showingSettingsSheet = true
+                        }
+                        if appState.hasUnignoredUpdate {
+                            Circle()
+                                .fill(palette.accentColor)
+                                .frame(width: 8, height: 8)
+                                .offset(x: -2, y: 2)
+                                .allowsHitTesting(false)
+                        }
                     }
                 }
             }
@@ -497,13 +510,146 @@ struct DashboardView: View {
         }
     }
 
+    // MARK: - 新版本自动更新横幅
+
+    @ViewBuilder
+    private var updateBanner: some View {
+        switch appState.updateState {
+        case .available(let release):
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(palette.accentColor)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("发现新版本 \(release.tagName)（当前 v\(appState.currentAppVersion)）")
+                        .font(.subheadline.weight(.semibold))
+                    Text("通过 GitHub Releases 官方校验包原地更新并自动重启，原有数据完整保留。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Button("立即更新") {
+                    Task { await appState.installAvailableUpdate() }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(palette.accentColor)
+                .controlSize(.small)
+
+                Button("查看详情") {
+                    appState.openReleasePage()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("跳过") {
+                    appState.skipAvailableUpdate()
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(palette.accentColor.opacity(colorScheme == .dark ? 0.14 : 0.08))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(palette.accentColor.opacity(0.32), lineWidth: 1)
+                    )
+            )
+
+        case .downloading(let release, let progress):
+            HStack(spacing: 12) {
+                ProgressView()
+                    .controlSize(.small)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("正在下载 \(release.tagName) 更新包（\(Int((progress * 100).rounded()))%）")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                    ProgressView(value: progress, total: 1.0)
+                        .tint(palette.accentColor)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(palette.accentColor.opacity(colorScheme == .dark ? 0.14 : 0.08))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(palette.accentColor.opacity(0.32), lineWidth: 1)
+                    )
+            )
+
+        case .verifying(let release):
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("正在校验 \(release.tagName) 安装包 SHA-256 完整性...")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .liquidGlassCapsule(tint: palette.accentColor.opacity(0.18))
+
+        case .installing(let release):
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("正在安装 \(release.tagName) 并准备重启 Clikey...")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .liquidGlassCapsule(tint: palette.accentColor.opacity(0.18))
+
+        case .manualInstallRequired(let release, let message):
+            HStack(spacing: 12) {
+                Image(systemName: "folder.badge.gearshape")
+                    .font(.title3)
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("新版 \(release.tagName) 已准备就绪")
+                        .font(.subheadline.weight(.semibold))
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("打开发布页") {
+                    appState.openReleasePage()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.orange.opacity(colorScheme == .dark ? 0.14 : 0.09))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+                    )
+            )
+
+        default:
+            EmptyView()
+        }
+    }
+
     // MARK: - 页脚隐私声明
 
     private var footerPrivacyNote: some View {
         HStack(spacing: 8) {
             Image(systemName: "checkmark.shield.fill")
                 .foregroundStyle(.green)
-            Text("隐私承诺：Clikey 仅在本地 SQLite 按时段累加物理键位与鼠标次数，绝不记录输入顺序、明文或后台联网。")
+            Text("隐私承诺：Clikey 仅在本地 SQLite 按时段累加物理键位与鼠标次数，绝不记录输入顺序或上传任何键鼠数据。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()

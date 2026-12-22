@@ -143,7 +143,7 @@
                 <TextBlock x:Name="SecPrivacyTitle" Text="隐私保护机制" FontSize="12" FontWeight="SemiBold" Margin="4,0,0,8"/>
                 <Border x:Name="CardPrivacy" CornerRadius="14" BorderThickness="1" Padding="16" Margin="0,0,0,16">
                     <TextBlock x:Name="PrivacyBodyText" FontSize="11.5" LineHeight="19" TextWrapping="Wrap"
-                               Text="1. 底层基于 Win32 只读 Raw Input API（非 WH_KEYBOARD_LL 全局拦截钩子），绝不拦截、篡改或拖慢任何输入。&#x0a;2. 仅按「日期 + 半小时槽位 + 物理键位」本地累加次数，绝不记录输入顺序、明文字符或上传网络。&#x0a;3. 与 macOS 版共用标准 SQLite 表结构与键码规范，支持跨端导出与合并。"/>
+                               Text="1. 底层基于 Win32 只读 Raw Input API（非 WH_KEYBOARD_LL 全局拦截钩子），绝不拦截、篡改或拖慢任何输入。&#x0a;2. 仅按「日期 + 半小时槽位 + 物理键位」本地累加次数，绝不记录输入顺序或上传任何键鼠数据。&#x0a;3. 与 macOS 版共用标准 SQLite 表结构与键码规范，支持跨端导出与合并。"/>
                 </Border>
 
                 <!-- 5. 跨设备数据整合与零服务器同步 -->
@@ -193,7 +193,7 @@
 
                 <!-- 6. 数据存储、导出与跨端合并 -->
                 <TextBlock x:Name="SecDataTitle" Text="数据存储与导入导出" FontSize="12" FontWeight="SemiBold" Margin="4,0,0,8"/>
-                <Border x:Name="CardData" CornerRadius="14" BorderThickness="1" Padding="16">
+                <Border x:Name="CardData" CornerRadius="14" BorderThickness="1" Padding="16" Margin="0,0,0,16">
                     <StackPanel>
                         <Grid Margin="0,0,0,12">
                             <Grid.ColumnDefinitions>
@@ -223,6 +223,40 @@
                                     Click="ClearAllBtn_Click" Padding="10,4" FontSize="11.5" Cursor="Hand"
                                     Foreground="#EF4444"/>
                         </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- 7. 软件更新 -->
+                <TextBlock x:Name="SecUpdateTitle" Text="软件更新" FontSize="12" FontWeight="SemiBold" Margin="4,0,0,8"/>
+                <Border x:Name="CardUpdate" CornerRadius="14" BorderThickness="1" Padding="16">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="0,0,10,0">
+                                <TextBlock x:Name="UpdateVersionLabel" FontSize="13" FontWeight="Medium"/>
+                                <TextBlock x:Name="UpdateStatusText" FontSize="11.5" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="CheckUpdateBtn" Content="检查更新" Click="CheckUpdateBtn_Click"
+                                        Padding="10,4" Margin="0,0,6,0" FontSize="11.5" Cursor="Hand"/>
+                                <Button x:Name="InstallUpdateBtn" Content="下载并安装" Click="InstallUpdateBtn_Click"
+                                        Padding="11,4" Margin="0,0,6,0" FontSize="11.5" FontWeight="SemiBold" BorderThickness="0"
+                                        Cursor="Hand" Visibility="Collapsed"/>
+                                <Button x:Name="OpenReleaseBtn" Content="发布页" Click="OpenReleaseBtn_Click"
+                                        Padding="9,4" FontSize="11.5" Cursor="Hand"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <ProgressBar x:Name="UpdateProgressBar" Height="5" Margin="0,0,0,10" Minimum="0" Maximum="100" Visibility="Collapsed"/>
+
+                        <TextBlock x:Name="UpdateNotesText" FontSize="11.5" Margin="0,0,0,10" TextWrapping="Wrap" Visibility="Collapsed"/>
+
+                        <CheckBox x:Name="AutoCheckUpdatesCheck" Content="启动时自动检查更新（每 24 小时仅查询 GitHub Releases 版本号，下载校验 SHA-256）"
+                                  FontSize="12" Cursor="Hand"
+                                  Checked="AutoCheckUpdatesCheck_Changed" Unchecked="AutoCheckUpdatesCheck_Changed"/>
                     </StackPanel>
                 </Border>
             </StackPanel>

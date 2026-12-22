@@ -21,6 +21,9 @@ final class AppState {
         static let menuBarDisplayMode = "clikey.menuBarDisplayMode"
         static let syncDirectoryPath = "clikey.syncDirectoryPath"
         static let autoSyncEnabled = "clikey.autoSyncEnabled"
+        static let autoCheckUpdates = "clikey.autoCheckUpdates"
+        static let lastUpdateCheckTimestamp = "clikey.lastUpdateCheckTimestamp"
+        static let skippedUpdateVersion = "clikey.skippedUpdateVersion"
     }
 
     // MARK: - 对外暴露的 UI 状态
@@ -128,6 +131,30 @@ final class AppState {
     private(set) var lastSyncDate: Date? = nil
     private(set) var isSyncing: Bool = false
 
+    // 自动更新设置与状态
+    var autoCheckUpdates: Bool {
+        didSet { UserDefaults.standard.set(autoCheckUpdates, forKey: DefaultsKey.autoCheckUpdates) }
+    }
+    var skippedUpdateVersion: String {
+        didSet { UserDefaults.standard.set(skippedUpdateVersion, forKey: DefaultsKey.skippedUpdateVersion) }
+    }
+    private(set) var updateState: AppUpdateState = .idle
+    var currentAppVersion: String { updateService.currentVersionString }
+    var hasUnignoredUpdate: Bool {
+        guard let release = updateState.availableRelease else { return false }
+        return release.version.description != skippedUpdateVersion
+    }
+    var shouldShowUpdateBanner: Bool {
+        switch updateState {
+        case .available(let release):
+            return release.version.description != skippedUpdateVersion
+        case .downloading, .verifying, .installing, .manualInstallRequired:
+            return true
+        default:
+            return false
+        }
+    }
+
     // 展示数据（实时融合了已落盘基线 + 内存未落盘增量）
     private(set) var todaySummary: UsageSummary = .empty
     private(set) var displayedSummary: UsageSummary = .empty
@@ -144,6 +171,7 @@ final class AppState {
     // MARK: - 内部服务与缓存基线
     let database: StatsDatabase
     private let monitor: InputMonitor
+    private let updateService = AppUpdateService()
 
     private var todayDayString: String = DateSlotHelper.dayString()
     private var todayBaseline: UsageSummary = .empty
@@ -210,6 +238,8 @@ final class AppState {
 
         self.syncDirectoryPath = defaults.string(forKey: DefaultsKey.syncDirectoryPath) ?? ""
         self.autoSyncEnabled = defaults.object(forKey: DefaultsKey.autoSyncEnabled) as? Bool ?? true
+        self.autoCheckUpdates = defaults.object(forKey: DefaultsKey.autoCheckUpdates) as? Bool ?? true
+        self.skippedUpdateVersion = defaults.string(forKey: DefaultsKey.skippedUpdateVersion) ?? ""
 
         self.database = StatsDatabase()
         self.monitor = InputMonitor()
@@ -223,6 +253,10 @@ final class AppState {
             await reloadAllBaselines()
             if autoSyncEnabled && !syncDirectoryPath.isEmpty {
                 await syncWithConfiguredDirectory(silent: true)
+            }
+            if autoCheckUpdates {
+                try? await Task.sleep(for: .seconds(6))
+                await checkForUpdates(manual: false)
             }
         }
 
@@ -900,6 +934,109 @@ final class AppState {
             }
         }
         observers.append(wakeObs)
+    }
+
+    // MARK: - 自动更新
+
+    func checkForUpdates(manual: Bool) async {
+        guard !updateState.isBusy else { return }
+
+        if !manual {
+            let lastTs = UserDefaults.standard.double(forKey: DefaultsKey.lastUpdateCheckTimestamp)
+            if lastTs > 0 && Date().timeIntervalSince1970 - lastTs < 24 * 3600 {
+                return
+            }
+        } else {
+            // 手动检查时清除「跳过此版本」标记，允许重新看到该版本
+            skippedUpdateVersion = ""
+        }
+
+        updateState = .checking
+        do {
+            let latest = try await updateService.checkLatestRelease()
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: DefaultsKey.lastUpdateCheckTimestamp)
+            if let latest {
+                updateState = .available(latest)
+                if manual {
+                    showBanner("发现新版本 \(latest.tagName)，可在顶部或设置中一键更新")
+                }
+            } else {
+                updateState = .upToDate(currentVersion: currentAppVersion, checkedAt: Date())
+                if manual {
+                    showBanner("当前已是最新版本 v\(currentAppVersion)")
+                }
+            }
+        } catch let err as AppUpdateError {
+            if !manual {
+                // 静默自动检查失败（离线或仓库尚未发版）时不打扰用户
+                updateState = .idle
+                return
+            }
+            let message = err.localizedDescription
+            updateState = .failed(message: message)
+            showBanner(message)
+        } catch {
+            if !manual {
+                updateState = .idle
+                return
+            }
+            let message = "检查更新失败：\(error.localizedDescription)"
+            updateState = .failed(message: message)
+            showBanner(message)
+        }
+    }
+
+    func installAvailableUpdate() async {
+        guard let release = updateState.availableRelease, !updateState.isBusy else { return }
+        updateState = .downloading(release, progress: 0)
+
+        do {
+            let outcome = try await updateService.downloadAndInstall(
+                release: release,
+                onProgress: { [weak self] progress in
+                    Task { @MainActor [weak self] in
+                        self?.updateState = .downloading(release, progress: progress)
+                    }
+                },
+                onStageChanged: { [weak self] stage in
+                    Task { @MainActor [weak self] in
+                        if stage == "verifying" {
+                            self?.updateState = .verifying(release)
+                        } else if stage == "installing" {
+                            self?.updateState = .installing(release)
+                        }
+                    }
+                },
+                onBeforeTerminate: { [weak self] in
+                    self?.flushSynchronouslyForTermination()
+                }
+            )
+
+            switch outcome {
+            case .willRestartNow:
+                NSApp.terminate(nil)
+            case .manualInstallReady(let appURL, let reason):
+                updateState = .manualInstallRequired(release, message: reason)
+                NSWorkspace.shared.activateFileViewerSelecting([appURL])
+                showBanner("已下载并解压新版 \(release.tagName)，请手动拖入「应用程序」替换")
+            }
+        } catch {
+            let message = error.localizedDescription
+            updateState = .failed(message: message)
+            showBanner("自动更新失败：\(message)")
+        }
+    }
+
+    func skipAvailableUpdate() {
+        if let release = updateState.availableRelease {
+            skippedUpdateVersion = release.version.description
+            showBanner("已忽略 \(release.tagName)，可在设置中随时重新检查")
+        }
+    }
+
+    func openReleasePage() {
+        let url = updateState.availableRelease?.releasePageURL ?? UpdateReleaseParser.releasesPageURL
+        NSWorkspace.shared.open(url)
     }
 
     private func showBanner(_ text: String) {

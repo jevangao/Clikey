@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v1.1.0-FF732E?style=flat-square" alt="Version v1.1.0" />
+  <img src="https://img.shields.io/badge/Version-v1.2.0-FF732E?style=flat-square" alt="Version v1.2.0" />
   <img src="https://img.shields.io/badge/macOS-14.0%2B%20(Swift%206)-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS 14+" />
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20(.NET%208%20WPF)-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/Storage-Local%20SQLite3-0F80CC?style=flat-square&logo=sqlite&logoColor=white" alt="Local SQLite3" />
@@ -59,6 +59,9 @@
   - **一键生成高清分享海报 PNG**：支持复制 @2x 键鼠报告海报到剪贴板或保存为 PNG，轻松分享给朋友。
 - **零服务器多设备幂等整合**：
   - 每台设备拥有独立 `device_id`，支持通过 iCloud Drive / OneDrive / Dropbox / Syncthing 共享文件夹自动双向同步，或手动合并导入另一台设备的 `clikey.sqlite`，采用 `MAX` 策略幂等合并，**反复同步 100 次也绝不翻倍**。
+- **双端原生自动更新（SHA-256 校验 + 原地自重启）**：
+  - macOS 与 Windows 均内置零第三方依赖的自动更新引擎，每 24 小时可自动（或在设置/托盘手动）向 GitHub Releases 查询新版本，仅发送只读版本号查询请求，绝不上传任何用户数据。
+  - 自动按系统与架构匹配官方 Release 产物并校验 `.sha256` 完整性，更新前强制刷盘确保零数据丢失，随后安全原地替换并自动重启（可在设置中随时关闭自动检查以保持 100% 离线）。
 - **低功耗与原生系统集成**：
   - 内存累加 + 定时批量写入（默认每 30 秒），退出或休眠前自动同步刷盘，休眠唤醒后自动自检恢复监听。
   - 双端支持**开机自动启动**、**静默驻留托盘 / 菜单栏**；macOS 支持关闭主窗口自动隐藏 Dock 图标（纯菜单栏模式）与自定义菜单栏显示样式。
@@ -286,7 +289,7 @@ Clikey/
    - Windows 使用 Win32 Raw Input `WM_INPUT` + `RIDEV_INPUTSINK`（不使用可拦截按键的 `WH_KEYBOARD_LL` 钩子）。
 2. **仅存储无序计数**：事件到达瞬间仅更新对应 `(device_id, date, slot, key_code)` 的计数整数，**不记录任何时间戳流、敲击序列、组合顺序或输入字符**，无法反推任何文本内容。
 3. **系统安全输入自动屏蔽**：在 macOS 密码框或系统安全输入框激活（`IsSecureEventInputEnabled() == true`）时，底层监听自动屏蔽。
-4. **完全离线**：应用不包含任何远程上报或遥测逻辑，所有统计数据 100% 留存在本机（及用户自主选择的本地/云盘同步目录）。
+4. **零遥测与可控网络边界**：应用不包含任何远程上报或遥测逻辑，所有键鼠统计数据 100% 留存在本机（及用户自主选择的本地/云盘同步目录）。自动更新功能仅向公开的 GitHub Releases API 发送只读 GET 请求并校验 `.sha256`，可在偏好设置中随时关闭以保持 100% 离线。
 
 ---
 

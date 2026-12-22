@@ -232,4 +232,78 @@ final class ClikeyCoreTests: XCTestCase {
         XCTAssertNotNil(png)
         XCTAssertGreaterThan(png?.count ?? 0, 1000)
     }
+
+    func testSemanticVersionParsingAndComparison() {
+        let v110 = SemanticVersion(parsing: "v1.1.0")
+        let v120 = SemanticVersion(parsing: "1.2.0")
+        let v1100 = SemanticVersion(parsing: "v1.10.0")
+        let v120Beta = SemanticVersion(parsing: "1.2.0-beta.1")
+        let v120Beta2 = SemanticVersion(parsing: "v1.2.0-beta.2+build42")
+
+        XCTAssertNotNil(v110)
+        XCTAssertNotNil(v120)
+        XCTAssertNotNil(v1100)
+        XCTAssertNotNil(v120Beta)
+        XCTAssertNotNil(v120Beta2)
+
+        XCTAssertTrue(v110! < v120!)
+        XCTAssertTrue(v120! < v1100!)
+        XCTAssertTrue(v120Beta! < v120!)
+        XCTAssertTrue(v120Beta! < v120Beta2!)
+        XCTAssertNil(SemanticVersion(parsing: "not-a-version"))
+    }
+
+    func testParseGitHubReleaseAndTrustedURL() throws {
+        let sampleJSON = """
+        {
+          "tag_name": "v1.3.0",
+          "name": "Clikey v1.3.0",
+          "body": "### 新增\\n- 支持原生自动更新\\n- 优化界面体验",
+          "html_url": "https://github.com/jevangao/Clikey/releases/tag/v1.3.0",
+          "published_at": "2026-12-22T08:00:00Z",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Clikey-Windows-x64-standalone.exe",
+              "browser_download_url": "https://github.com/jevangao/Clikey/releases/download/v1.3.0/Clikey-Windows-x64-standalone.exe",
+              "size": 65000000
+            },
+            {
+              "name": "Clikey-macOS-universal.zip",
+              "browser_download_url": "https://github.com/jevangao/Clikey/releases/download/v1.3.0/Clikey-macOS-universal.zip",
+              "size": 3100000
+            },
+            {
+              "name": "Clikey-macOS-universal.zip.sha256",
+              "browser_download_url": "https://github.com/jevangao/Clikey/releases/download/v1.3.0/Clikey-macOS-universal.zip.sha256",
+              "size": 92
+            }
+          ]
+        }
+        """
+
+        let info = try UpdateReleaseParser.parseGitHubRelease(from: Data(sampleJSON.utf8))
+        XCTAssertEqual(info.tagName, "v1.3.0")
+        XCTAssertEqual(info.version, SemanticVersion(major: 1, minor: 3, patch: 0))
+        XCTAssertEqual(info.macOSAsset?.name, "Clikey-macOS-universal.zip")
+        XCTAssertEqual(info.sha256Asset?.name, "Clikey-macOS-universal.zip.sha256")
+        XCTAssertFalse(UpdateReleaseParser.isTrustedDownloadURL(URL(string: "http://github.com/a/b")!))
+        XCTAssertFalse(UpdateReleaseParser.isTrustedDownloadURL(URL(string: "https://evil.example.com/Clikey.zip")!))
+        XCTAssertTrue(UpdateReleaseParser.isTrustedDownloadURL(URL(string: "https://objects.githubusercontent.com/abc")!))
+    }
+
+    func testSHA256ParsingAndFileDigest() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clikey-sha-test-\(UUID().uuidString).bin")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        try Data("hello clikey".utf8).write(to: tmp)
+        let digest = try UpdateReleaseParser.computeFileSHA256(at: tmp)
+        XCTAssertEqual(digest.count, 64)
+
+        let parsed = UpdateReleaseParser.parseSHA256Text("\(digest.uppercased())  Clikey-macOS-universal.zip\n")
+        XCTAssertEqual(parsed, digest)
+        XCTAssertNil(UpdateReleaseParser.parseSHA256Text("short-invalid-hash"))
+    }
 }

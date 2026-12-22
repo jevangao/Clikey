@@ -32,14 +32,30 @@ public partial class SettingsWindow : Window
         SyncFromState();
         ApplyTheme();
 
-        _state.ThemeOrPaletteChanged += () =>
+        _state.ThemeOrPaletteChanged += OnThemeOrPaletteChanged;
+        _state.PropertyChanged += OnStatePropertyChanged;
+        Closed += (_, _) =>
         {
-            Dispatcher.BeginInvoke(() =>
-            {
-                DwmGlassHelper.ApplyWindowChromeTheme(this, _state.IsDarkTheme);
-                ApplyTheme();
-            });
+            _state.ThemeOrPaletteChanged -= OnThemeOrPaletteChanged;
+            _state.PropertyChanged -= OnStatePropertyChanged;
         };
+    }
+
+    private void OnThemeOrPaletteChanged()
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            DwmGlassHelper.ApplyWindowChromeTheme(this, _state.IsDarkTheme);
+            ApplyTheme();
+        });
+    }
+
+    private void OnStatePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(AppState.UpdateState) or nameof(AppState.AutoCheckUpdates))
+        {
+            Dispatcher.BeginInvoke(SyncUpdateSection);
+        }
     }
 
     private void PopulateCombos()
@@ -113,7 +129,86 @@ public partial class SettingsWindow : Window
             SyncedDevicesSummaryText.Text = "当前仅包含本机数据";
         }
 
+        SyncUpdateSection();
+
         _initializing = false;
+    }
+
+    private void SyncUpdateSection()
+    {
+        var prevInit = _initializing;
+        _initializing = true;
+
+        UpdateVersionLabel.Text = $"当前版本：Clikey v{_state.CurrentAppVersion}";
+        AutoCheckUpdatesCheck.IsChecked = _state.AutoCheckUpdates;
+
+        var st = _state.UpdateState;
+        CheckUpdateBtn.IsEnabled = !st.IsBusy;
+        CheckUpdateBtn.Content = st.Stage == UpdateStage.Checking ? "检查中..." : "检查更新";
+
+        if (st.Release is { } rel)
+        {
+            InstallUpdateBtn.Visibility = Visibility.Visible;
+            InstallUpdateBtn.Content = $"下载并安装 {rel.TagName}";
+            InstallUpdateBtn.IsEnabled = !st.IsBusy;
+            UpdateNotesText.Visibility = Visibility.Visible;
+            UpdateNotesText.Text = $"新版本说明（{rel.TagName}）：\n{rel.ConciseNotes}";
+        }
+        else
+        {
+            InstallUpdateBtn.Visibility = Visibility.Collapsed;
+            UpdateNotesText.Visibility = Visibility.Collapsed;
+        }
+
+        switch (st.Stage)
+        {
+            case UpdateStage.Idle:
+                UpdateStatusText.Text = "可通过 GitHub Releases 自动检查并原地更新（支持 SHA-256 校验）";
+                UpdateProgressBar.Visibility = Visibility.Collapsed;
+                break;
+            case UpdateStage.Checking:
+                UpdateStatusText.Text = "正在查询 GitHub Releases 最新版本...";
+                UpdateProgressBar.Visibility = Visibility.Visible;
+                UpdateProgressBar.IsIndeterminate = true;
+                break;
+            case UpdateStage.UpToDate:
+                UpdateStatusText.Text = st.CheckedAt is { } ts
+                    ? $"已是最新版本（检查于 {ts:HH:mm}）"
+                    : "当前已是最新版本";
+                UpdateProgressBar.Visibility = Visibility.Collapsed;
+                break;
+            case UpdateStage.Available:
+                UpdateStatusText.Text = $"发现新版本 {st.Release?.TagName}，点击即可校验下载并原地重启更新";
+                UpdateProgressBar.Visibility = Visibility.Collapsed;
+                break;
+            case UpdateStage.Downloading:
+                var pct = (int)Math.Round(st.DownloadProgress * 100);
+                UpdateStatusText.Text = $"正在下载 {st.Release?.TagName} 更新包（{pct}%）...";
+                UpdateProgressBar.Visibility = Visibility.Visible;
+                UpdateProgressBar.IsIndeterminate = false;
+                UpdateProgressBar.Value = pct;
+                break;
+            case UpdateStage.Verifying:
+                UpdateStatusText.Text = $"正在校验 {st.Release?.TagName} 安装包 SHA-256 完整性...";
+                UpdateProgressBar.Visibility = Visibility.Visible;
+                UpdateProgressBar.IsIndeterminate = true;
+                break;
+            case UpdateStage.Installing:
+                UpdateStatusText.Text = $"正在替换安装 {st.Release?.TagName} 并准备重启...";
+                UpdateProgressBar.Visibility = Visibility.Visible;
+                UpdateProgressBar.IsIndeterminate = true;
+                break;
+            case UpdateStage.ManualInstallRequired:
+                UpdateStatusText.Text = st.Message ?? "已下载新版安装包，请手动替换。";
+                UpdateProgressBar.Visibility = Visibility.Collapsed;
+                break;
+            case UpdateStage.Failed:
+                UpdateStatusText.Text = st.Message ?? "检查或更新失败，请稍后重试。";
+                UpdateProgressBar.Visibility = Visibility.Collapsed;
+                break;
+        }
+
+        _initializing = prevInit;
     }
 
     private void ApplyTheme()
@@ -128,12 +223,12 @@ public partial class SettingsWindow : Window
         DoneBtn.Background = accent.ToBrush();
         DoneBtn.Foreground = ThemePaletteHelper.FrozenBrush(255, 255, 255);
 
-        foreach (var sec in new[] { SecKeyboardTitle, SecCaptureTitle, SecSystemTitle, SecPrivacyTitle, SecSyncTitle, SecDataTitle })
+        foreach (var sec in new[] { SecKeyboardTitle, SecCaptureTitle, SecSystemTitle, SecPrivacyTitle, SecSyncTitle, SecDataTitle, SecUpdateTitle })
         {
             sec.Foreground = tokens.TextSecondary;
         }
 
-        foreach (var card in new[] { CardKeyboard, CardCapture, CardSystem, CardPrivacy, CardSync, CardData })
+        foreach (var card in new[] { CardKeyboard, CardCapture, CardSystem, CardPrivacy, CardSync, CardData, CardUpdate })
         {
             card.Background = tokens.CardBackground;
             card.BorderBrush = tokens.CardBorder;
@@ -146,7 +241,7 @@ public partial class SettingsWindow : Window
                  {
                      MachineModelLabel, ExternalTitle, ManualLayoutLabel, TrackDistTitle,
                      AutoRepeatTitle, FlushIntervalTitle, ThemeTitle, StartupTitle,
-                     DeviceNameLabel, SyncDirLabel, DbLabel
+                     DeviceNameLabel, SyncDirLabel, DbLabel, UpdateVersionLabel
                  })
         {
             primary.Foreground = tokens.TextPrimary;
@@ -156,7 +251,8 @@ public partial class SettingsWindow : Window
                  {
                      MachineModelValue, ExternalValue, ManualLayoutSub, TrackDistSub,
                      AutoRepeatSub, StartupSub, PrivacyBodyText,
-                     DeviceIdText, SyncDirPathText, SyncedDevicesSummaryText, DbPathText, RecordedDaysText
+                     DeviceIdText, SyncDirPathText, SyncedDevicesSummaryText, DbPathText, RecordedDaysText,
+                     UpdateStatusText, UpdateNotesText
                  })
         {
             secondary.Foreground = tokens.TextSecondary;
@@ -164,6 +260,9 @@ public partial class SettingsWindow : Window
 
         AutoDetectLayoutCheck.Foreground = tokens.TextPrimary;
         AutoSyncCheck.Foreground = tokens.TextPrimary;
+        AutoCheckUpdatesCheck.Foreground = tokens.TextPrimary;
+        InstallUpdateBtn.Background = accent.ToBrush();
+        InstallUpdateBtn.Foreground = ThemePaletteHelper.FrozenBrush(255, 255, 255);
     }
 
     private static void SelectComboByValue<T>(System.Windows.Controls.ComboBox combo, T value)
@@ -352,5 +451,25 @@ public partial class SettingsWindow : Window
             await _state.ClearAllStatsAsync();
             SyncFromState();
         }
+    }
+
+    private async void CheckUpdateBtn_Click(object sender, RoutedEventArgs e)
+    {
+        await _state.CheckForUpdatesAsync(manual: true);
+        SyncUpdateSection();
+    }
+
+    private async void InstallUpdateBtn_Click(object sender, RoutedEventArgs e)
+    {
+        await _state.InstallAvailableUpdateAsync();
+        SyncUpdateSection();
+    }
+
+    private void OpenReleaseBtn_Click(object sender, RoutedEventArgs e) => _state.OpenReleasePage();
+
+    private void AutoCheckUpdatesCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _state.AutoCheckUpdates = AutoCheckUpdatesCheck.IsChecked == true;
     }
 }

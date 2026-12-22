@@ -135,6 +135,29 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- 新版本自动更新提示条 -->
+                    <Border x:Name="UpdateBanner" CornerRadius="16" Padding="16,11" Margin="0,0,0,14" BorderThickness="1" Visibility="Collapsed">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,14,0">
+                                <TextBlock x:Name="UpdateBannerTitle" FontSize="13" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="UpdateBannerSub" FontSize="11.5" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                <ProgressBar x:Name="UpdateBannerProgress" Height="5" Margin="0,7,0,0" Minimum="0" Maximum="100" Visibility="Collapsed"/>
+                            </StackPanel>
+                            <StackPanel x:Name="UpdateBannerActions" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="InstallUpdateBtn" Content="立即更新" Click="InstallUpdateBtn_Click"
+                                        Padding="12,5" Margin="0,0,8,0" FontSize="12" FontWeight="SemiBold" BorderThickness="0" Cursor="Hand"/>
+                                <Button x:Name="OpenReleaseBtn" Content="查看详情" Click="OpenReleaseBtn_Click"
+                                        Padding="10,5" Margin="0,0,6,0" FontSize="12" Cursor="Hand"/>
+                                <Button x:Name="SkipUpdateBtn" Content="跳过" Click="SkipUpdateBtn_Click"
+                                        Padding="8,5" FontSize="11.5" Background="Transparent" BorderThickness="0" Cursor="Hand"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
                     <!-- 顶部 4 张 KPI 概览卡片 -->
                     <UniformGrid Columns="4" Margin="0,0,0,16">
                         <Border x:Name="KpiCard1" CornerRadius="16" BorderThickness="1" Padding="16" Margin="0,0,12,0">
@@ -282,7 +305,7 @@
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <TextBlock Text="🛡 " Foreground="#22C55E" FontSize="12.5"/>
                                 <TextBlock x:Name="FooterPrivacyText"
-                                           Text="隐私承诺：Clikey 通过只读 Raw Input 在本地 SQLite 按时段累加物理键位与鼠标次数，绝不记录输入顺序、明文或联网。"
+                                           Text="隐私承诺：Clikey 通过只读 Raw Input 在本地 SQLite 按时段累加物理键位与鼠标次数，绝不记录输入顺序或上传任何键鼠数据。"
                                            FontSize="11.5"/>
                             </StackPanel>
                             <TextBlock x:Name="LastFlushText" HorizontalAlignment="Right" VerticalAlignment="Center"

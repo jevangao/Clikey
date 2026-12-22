@@ -209,4 +209,87 @@ public sealed class ClikeyCoreTests
             }
         }
     }
+
+    [Fact]
+    public void SemanticVersion_ParsesAndComparesCorrectly()
+    {
+        Assert.True(SemanticVersion.TryParse("v1.1.0", out var v110));
+        Assert.True(SemanticVersion.TryParse("1.2.0", out var v120));
+        Assert.True(SemanticVersion.TryParse("v1.10.0", out var v1100));
+        Assert.True(SemanticVersion.TryParse("1.2.0-beta.1", out var v120Beta1));
+        Assert.True(SemanticVersion.TryParse("v1.2.0-beta.2+build9", out var v120Beta2));
+
+        Assert.True(v110 < v120);
+        Assert.True(v120 < v1100);
+        Assert.True(v120Beta1 < v120);
+        Assert.True(v120Beta1 < v120Beta2);
+        Assert.False(SemanticVersion.TryParse("invalid", out _));
+    }
+
+    [Fact]
+    public async Task UpdateReleaseParser_MatchesArchitectureAndVerifiesSha256()
+    {
+        const string sampleJson = """
+        {
+          "tag_name": "v1.3.0",
+          "name": "Clikey v1.3.0",
+          "body": "### 新增\n- 支持双端自动更新",
+          "html_url": "https://github.com/jevangao/Clikey/releases/tag/v1.3.0",
+          "published_at": "2026-12-22T08:00:00Z",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Clikey-Windows-x64-standalone.exe",
+              "browser_download_url": "https://github.com/jevangao/Clikey/releases/download/v1.3.0/Clikey-Windows-x64-standalone.exe",
+              "size": 65000000
+            },
+            {
+              "name": "Clikey-Windows-x64-standalone.exe.sha256",
+              "browser_download_url": "https://github.com/jevangao/Clikey/releases/download/v1.3.0/Clikey-Windows-x64-standalone.exe.sha256",
+              "size": 96
+            },
+            {
+              "name": "Clikey-Windows-x64-portable.exe",
+              "browser_download_url": "https://github.com/jevangao/Clikey/releases/download/v1.3.0/Clikey-Windows-x64-portable.exe",
+              "size": 5000000
+            },
+            {
+              "name": "Clikey-Windows-arm64-standalone.exe",
+              "browser_download_url": "https://github.com/jevangao/Clikey/releases/download/v1.3.0/Clikey-Windows-arm64-standalone.exe",
+              "size": 62000000
+            }
+          ]
+        }
+        """;
+
+        var x64Standalone = UpdateReleaseParser.ParseGitHubRelease(sampleJson, System.Runtime.InteropServices.Architecture.X64, preferPortable: false);
+        Assert.Equal("v1.3.0", x64Standalone.TagName);
+        Assert.Equal("Clikey-Windows-x64-standalone.exe", x64Standalone.WindowsAsset?.Name);
+        Assert.Equal("Clikey-Windows-x64-standalone.exe.sha256", x64Standalone.Sha256Asset?.Name);
+
+        var x64Portable = UpdateReleaseParser.ParseGitHubRelease(sampleJson, System.Runtime.InteropServices.Architecture.X64, preferPortable: true);
+        Assert.Equal("Clikey-Windows-x64-portable.exe", x64Portable.WindowsAsset?.Name);
+
+        var arm64 = UpdateReleaseParser.ParseGitHubRelease(sampleJson, System.Runtime.InteropServices.Architecture.Arm64, preferPortable: false);
+        Assert.Equal("Clikey-Windows-arm64-standalone.exe", arm64.WindowsAsset?.Name);
+
+        Assert.False(UpdateReleaseParser.IsTrustedDownloadUri(new Uri("http://github.com/a/b")));
+        Assert.False(UpdateReleaseParser.IsTrustedDownloadUri(new Uri("https://evil.example.com/Clikey.exe")));
+        Assert.True(UpdateReleaseParser.IsTrustedDownloadUri(new Uri("https://objects.githubusercontent.com/abc")));
+
+        var tempFile = Path.Combine(Path.GetTempPath(), $"clikey-sha-{Guid.NewGuid():N}.bin");
+        try
+        {
+            await File.WriteAllTextAsync(tempFile, "hello clikey");
+            var digest = await UpdateReleaseParser.ComputeFileSha256Async(tempFile);
+            Assert.Equal(64, digest.Length);
+            Assert.Equal(digest, UpdateReleaseParser.ParseSha256Text($"{digest.ToUpperInvariant()}  Clikey.exe\r\n"));
+            Assert.Null(UpdateReleaseParser.ParseSha256Text("invalid"));
+        }
+        finally
+        {
+            if (File.Exists(tempFile)) File.Delete(tempFile);
+        }
+    }
 }

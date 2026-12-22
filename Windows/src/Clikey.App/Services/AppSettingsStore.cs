@@ -33,6 +33,9 @@ public sealed class AppSettings
     public bool LaunchAtStartup { get; set; } = false;
     public string SyncDirectoryPath { get; set; } = string.Empty;
     public bool AutoSyncEnabled { get; set; } = true;
+    public bool AutoCheckUpdates { get; set; } = true;
+    public DateTime? LastUpdateCheckUtc { get; set; }
+    public string SkippedUpdateVersion { get; set; } = string.Empty;
 }
 
 public static class AppSettingsStore

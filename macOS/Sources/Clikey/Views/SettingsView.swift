@@ -261,6 +261,82 @@ struct SettingsView: View {
                         .controlSize(.small)
                     }
                 }
+
+                Section("软件更新") {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("当前版本：Clikey v\(appState.currentAppVersion)")
+                                .font(.subheadline.weight(.medium))
+                            Text(updateStatusText)
+                                .font(.caption)
+                                .foregroundStyle(updateStatusColor)
+                        }
+                        Spacer()
+                        Button(appState.updateState == .checking ? "检查中..." : "检查更新") {
+                            Task { await appState.checkForUpdates(manual: true) }
+                        }
+                        .controlSize(.small)
+                        .disabled(appState.updateState.isBusy)
+
+                        if let release = appState.updateState.availableRelease {
+                            Button("下载并安装 \(release.tagName)") {
+                                Task { await appState.installAvailableUpdate() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(appState.updateState.isBusy)
+                        }
+                    }
+
+                    if case .downloading(_, let progress) = appState.updateState {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ProgressView(value: progress, total: 1.0)
+                            Text("正在下载更新包：\(Int((progress * 100).rounded()))%")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if let release = appState.updateState.availableRelease {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("新版本说明（\(release.tagName)）")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("打开 GitHub 发布页") {
+                                    appState.openReleasePage()
+                                }
+                                .buttonStyle(.link)
+                                .font(.caption)
+                            }
+                            Text(release.conciseNotes)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 2)
+                    }
+
+                    Toggle(isOn: $appState.autoCheckUpdates) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("启动时自动检查更新")
+                            Text("每 24 小时仅向 GitHub Releases 查询公开版本号，下载时校验 SHA-256，绝不上传任何键鼠数据。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    HStack {
+                        Text("提示：若自动更新后因无开发者证书签名导致按键不计数，在系统「输入监控」重新勾选一次 Clikey 即可。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("发布页") {
+                            appState.openReleasePage()
+                        }
+                        .controlSize(.small)
+                    }
+                }
             }
             .formStyle(.grouped)
         }
@@ -278,6 +354,44 @@ struct SettingsView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("该操作将删除本地 SQLite 中的全部历史统计记录，且无法撤销。")
+        }
+    }
+
+    private var updateStatusText: String {
+        switch appState.updateState {
+        case .idle:
+            return "可通过 GitHub Releases 自动检查并原地更新"
+        case .checking:
+            return "正在查询 GitHub Releases 最新版本..."
+        case .upToDate(_, let checkedAt):
+            return "已是最新版本（检查于 \(checkedAt.formatted(date: .omitted, time: .shortened))）"
+        case .available(let release):
+            return "发现新版本 \(release.tagName)，支持 SHA-256 校验与一键原地更新"
+        case .downloading(let release, let progress):
+            return "正在下载 \(release.tagName)（\(Int((progress * 100).rounded()))%）..."
+        case .verifying(let release):
+            return "正在校验 \(release.tagName) 安装包 SHA-256..."
+        case .installing(let release):
+            return "正在替换安装 \(release.tagName) 并重启应用..."
+        case .manualInstallRequired(_, let message):
+            return message
+        case .failed(let message):
+            return message
+        }
+    }
+
+    private var updateStatusColor: Color {
+        switch appState.updateState {
+        case .available, .downloading, .verifying, .installing:
+            return .accentColor
+        case .upToDate:
+            return .green
+        case .manualInstallRequired:
+            return .orange
+        case .failed:
+            return .red
+        case .idle, .checking:
+            return .secondary
         }
     }
 }

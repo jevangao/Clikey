@@ -76,6 +76,8 @@ public partial class MainWindow : Window
             or nameof(AppState.TrackMouseDistance)
             or nameof(AppState.LastFlushDate)
             or nameof(AppState.StatusBannerMessage)
+            or nameof(AppState.UpdateState)
+            or nameof(AppState.ShouldShowUpdateBanner)
             or nameof(AppState.AvailableDates)
             or nameof(AppState.HeatmapPalette)
             or nameof(AppState.IsDarkTheme))
@@ -178,6 +180,70 @@ public partial class MainWindow : Window
         else
         {
             StatusBanner.Visibility = Visibility.Collapsed;
+        }
+
+        // 4.5 新版本自动更新横幅
+        if (_state.ShouldShowUpdateBanner && _state.UpdateState.Release is { } rel)
+        {
+            var st = _state.UpdateState;
+            UpdateBanner.Visibility = Visibility.Visible;
+            var isManual = st.Stage == UpdateStage.ManualInstallRequired;
+            var tint = isManual ? new RgbColor(0.96, 0.62, 0.04) : accent;
+            UpdateBanner.Background = tint.ToBrush(_state.IsDarkTheme ? (byte)36 : (byte)22);
+            UpdateBanner.BorderBrush = tint.ToBrush(100);
+            UpdateBannerTitle.Foreground = tokens.TextPrimary;
+            UpdateBannerSub.Foreground = tokens.TextSecondary;
+            InstallUpdateBtn.Background = accent.ToBrush();
+            InstallUpdateBtn.Foreground = ThemePaletteHelper.FrozenBrush(255, 255, 255);
+            SkipUpdateBtn.Foreground = tokens.TextSecondary;
+
+            switch (st.Stage)
+            {
+                case UpdateStage.Available:
+                    UpdateBannerTitle.Text = $"发现新版本 {rel.TagName}（当前 v{_state.CurrentAppVersion}）";
+                    UpdateBannerSub.Text = "通过 GitHub Releases 官方校验包原地更新并自动重启，历史数据完整保留。";
+                    UpdateBannerProgress.Visibility = Visibility.Collapsed;
+                    UpdateBannerActions.Visibility = Visibility.Visible;
+                    InstallUpdateBtn.Visibility = Visibility.Visible;
+                    InstallUpdateBtn.IsEnabled = true;
+                    SkipUpdateBtn.Visibility = Visibility.Visible;
+                    break;
+                case UpdateStage.Downloading:
+                    var pct = (int)Math.Round(st.DownloadProgress * 100);
+                    UpdateBannerTitle.Text = $"正在下载 {rel.TagName} 更新包（{pct}%）";
+                    UpdateBannerSub.Text = "下载完成后将自动校验 SHA-256 完整性并替换重启。";
+                    UpdateBannerProgress.Visibility = Visibility.Visible;
+                    UpdateBannerProgress.IsIndeterminate = false;
+                    UpdateBannerProgress.Value = pct;
+                    UpdateBannerActions.Visibility = Visibility.Collapsed;
+                    break;
+                case UpdateStage.Verifying:
+                    UpdateBannerTitle.Text = $"正在校验 {rel.TagName} 安装包 SHA-256 完整性...";
+                    UpdateBannerSub.Text = "请稍候，校验通过后自动安装。";
+                    UpdateBannerProgress.Visibility = Visibility.Visible;
+                    UpdateBannerProgress.IsIndeterminate = true;
+                    UpdateBannerActions.Visibility = Visibility.Collapsed;
+                    break;
+                case UpdateStage.Installing:
+                    UpdateBannerTitle.Text = $"正在安装 {rel.TagName} 并准备重启 Clikey...";
+                    UpdateBannerSub.Text = "统计数据已安全存盘，应用即将重启。";
+                    UpdateBannerProgress.Visibility = Visibility.Visible;
+                    UpdateBannerProgress.IsIndeterminate = true;
+                    UpdateBannerActions.Visibility = Visibility.Collapsed;
+                    break;
+                case UpdateStage.ManualInstallRequired:
+                    UpdateBannerTitle.Text = $"新版 {rel.TagName} 已下载就绪";
+                    UpdateBannerSub.Text = st.Message ?? "请手动替换当前 Clikey.exe。";
+                    UpdateBannerProgress.Visibility = Visibility.Collapsed;
+                    UpdateBannerActions.Visibility = Visibility.Visible;
+                    InstallUpdateBtn.Visibility = Visibility.Collapsed;
+                    SkipUpdateBtn.Visibility = Visibility.Collapsed;
+                    break;
+            }
+        }
+        else
+        {
+            UpdateBanner.Visibility = Visibility.Collapsed;
         }
 
         // 5. KPI 卡片
@@ -578,4 +644,14 @@ public partial class MainWindow : Window
         if (_updatingToggle) return;
         _state.TrackMouseDistance = TrackMouseDistanceToggle.IsChecked == true;
     }
+
+    private async void InstallUpdateBtn_Click(object sender, RoutedEventArgs e)
+    {
+        InstallUpdateBtn.IsEnabled = false;
+        await _state.InstallAvailableUpdateAsync();
+    }
+
+    private void OpenReleaseBtn_Click(object sender, RoutedEventArgs e) => _state.OpenReleasePage();
+
+    private void SkipUpdateBtn_Click(object sender, RoutedEventArgs e) => _state.SkipAvailableUpdate();
 }

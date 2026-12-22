@@ -48,6 +48,7 @@ public partial class App : WpfApplication
         StartSingleInstanceListener();
 
         _appState = new AppState(Dispatcher);
+        _appState.RequestRestartForUpdate += () => Dispatcher.BeginInvoke(ExitApplication);
         _mainWindow = new MainWindow(_appState);
         _trayPopover = new TrayPopoverWindow(_appState, ShowMainWindow, ExitApplication);
 
@@ -98,11 +99,17 @@ public partial class App : WpfApplication
         {
             if (_appState is not null) await _appState.FlushNowAsync();
         });
+        var updateItem = new Forms.ToolStripMenuItem("检查更新...", null, async (_, _) =>
+        {
+            ShowMainWindow();
+            if (_appState is not null) await _appState.CheckForUpdatesAsync(manual: true);
+        });
         var exitItem = new Forms.ToolStripMenuItem("退出 Clikey", null, (_, _) => ExitApplication());
 
         menu.Items.Add(openItem);
         menu.Items.Add(_pauseMenuItem);
         menu.Items.Add(saveItem);
+        menu.Items.Add(updateItem);
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add(exitItem);
 

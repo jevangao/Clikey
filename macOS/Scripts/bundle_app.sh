@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Clikey"
 BUNDLE_ID="com.clikey.app"
-VERSION="1.1.0"
+VERSION="1.2.0"
 BUILD_CONFIG="release"
 UNIVERSAL_BUILD="${CLIKEY_UNIVERSAL:-0}"
 
@@ -72,7 +72,7 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>3</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

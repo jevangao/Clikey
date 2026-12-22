@@ -17,10 +17,12 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
 {
     public event PropertyChangedEventHandler? PropertyChanged;
     public event Action? ThemeOrPaletteChanged;
+    public event Action? RequestRestartForUpdate;
 
     public StatsDatabase Database { get; }
     private readonly WindowsInputMonitor _monitor;
     private readonly AppSettings _settings;
+    private readonly AppUpdateService _updateService = new();
     private readonly Dispatcher _dispatcher;
     private readonly DispatcherTimer _uiRefreshTimer;
     private readonly DispatcherTimer _flushTimer;
@@ -52,6 +54,7 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
     private string? _statusBannerMessage;
     private KeyboardDetectionResult _detectionResult;
     private bool _isDarkTheme;
+    private AppUpdateState _updateState = new(UpdateStage.Idle);
 
     public AppState(Dispatcher dispatcher)
     {
@@ -95,6 +98,19 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
         if (_settings.AutoSyncEnabled && !string.IsNullOrWhiteSpace(_settings.SyncDirectoryPath))
         {
             await SyncWithConfiguredDirectoryAsync(silent: true);
+        }
+
+        if (_settings.AutoCheckUpdates)
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(6));
+                await CheckForUpdatesAsync(manual: false);
+            }
+            catch
+            {
+                // 静默忽略启动自动检查异常
+            }
         }
     }
 
@@ -351,6 +367,48 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
         get => _lastSyncDate;
         private set => SetField(ref _lastSyncDate, value);
     }
+
+    // ------------------------------------------------------------------
+    // 自动更新设置与状态
+    // ------------------------------------------------------------------
+
+    public string CurrentAppVersion => _updateService.CurrentVersionString;
+
+    public bool AutoCheckUpdates
+    {
+        get => _settings.AutoCheckUpdates;
+        set
+        {
+            if (_settings.AutoCheckUpdates == value) return;
+            _settings.AutoCheckUpdates = value;
+            AppSettingsStore.Save(_settings);
+            OnPropertyChanged();
+        }
+    }
+
+    public AppUpdateState UpdateState
+    {
+        get => _updateState;
+        private set
+        {
+            if (SetField(ref _updateState, value))
+            {
+                OnPropertyChanged(nameof(ShouldShowUpdateBanner));
+                OnPropertyChanged(nameof(HasUnignoredUpdate));
+            }
+        }
+    }
+
+    public bool HasUnignoredUpdate =>
+        _updateState.Release is { } rel
+        && !string.Equals(rel.Version.ToString(), _settings.SkippedUpdateVersion, StringComparison.OrdinalIgnoreCase);
+
+    public bool ShouldShowUpdateBanner => _updateState.Stage switch
+    {
+        UpdateStage.Available => HasUnignoredUpdate,
+        UpdateStage.Downloading or UpdateStage.Verifying or UpdateStage.Installing or UpdateStage.ManualInstallRequired => true,
+        _ => false
+    };
 
     // ------------------------------------------------------------------
     // 键盘配列与硬件智能识别
@@ -712,6 +770,150 @@ public sealed class AppState : INotifyPropertyChanged, IDisposable
             {
                 UseShellExecute = true
             });
+        }
+        catch
+        {
+            // 忽略
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 自动更新动作
+    // ------------------------------------------------------------------
+
+    public async Task CheckForUpdatesAsync(bool manual)
+    {
+        if (UpdateState.IsBusy) return;
+
+        if (!manual)
+        {
+            if (_settings.LastUpdateCheckUtc is { } lastUtc
+                && (DateTime.UtcNow - lastUtc) < TimeSpan.FromHours(24))
+            {
+                return;
+            }
+        }
+        else if (!string.IsNullOrEmpty(_settings.SkippedUpdateVersion))
+        {
+            _settings.SkippedUpdateVersion = string.Empty;
+            AppSettingsStore.Save(_settings);
+        }
+
+        UpdateState = new AppUpdateState(UpdateStage.Checking);
+        try
+        {
+            var latest = await _updateService.CheckLatestReleaseAsync();
+            _settings.LastUpdateCheckUtc = DateTime.UtcNow;
+            AppSettingsStore.Save(_settings);
+
+            if (latest is not null)
+            {
+                UpdateState = new AppUpdateState(UpdateStage.Available, Release: latest, CheckedAt: DateTime.Now);
+                if (manual)
+                {
+                    ShowBanner($"发现新版本 {latest.TagName}，可点击立即更新或前往设置查看");
+                }
+            }
+            else
+            {
+                UpdateState = new AppUpdateState(UpdateStage.UpToDate, CheckedAt: DateTime.Now);
+                if (manual)
+                {
+                    ShowBanner($"当前已是最新版本 v{CurrentAppVersion}");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!manual)
+            {
+                UpdateState = new AppUpdateState(UpdateStage.Idle);
+                return;
+            }
+            UpdateState = new AppUpdateState(UpdateStage.Failed, Message: ex.Message);
+            ShowBanner(ex.Message);
+        }
+    }
+
+    public async Task InstallAvailableUpdateAsync()
+    {
+        var release = UpdateState.Release;
+        if (release is null || UpdateState.IsBusy) return;
+
+        UpdateState = new AppUpdateState(UpdateStage.Downloading, Release: release, DownloadProgress: 0);
+        try
+        {
+            var outcome = await _updateService.DownloadAndInstallAsync(
+                release,
+                onProgress: progress =>
+                {
+                    _dispatcher.BeginInvoke(() =>
+                    {
+                        UpdateState = new AppUpdateState(UpdateStage.Downloading, Release: release, DownloadProgress: progress);
+                    });
+                },
+                onStageChanged: stage =>
+                {
+                    _dispatcher.BeginInvoke(() =>
+                    {
+                        UpdateState = new AppUpdateState(stage, Release: release, DownloadProgress: stage == UpdateStage.Verifying ? 1.0 : 0);
+                    });
+                },
+                onBeforeRestart: () =>
+                {
+                    FlushSynchronouslyForTermination();
+                    RequestRestartForUpdate?.Invoke();
+                });
+
+            if (!outcome.WillRestartNow)
+            {
+                UpdateState = new AppUpdateState(
+                    UpdateStage.ManualInstallRequired,
+                    Release: release,
+                    Message: outcome.ManualReason ?? "已下载新版安装包，请手动替换。");
+
+                if (!string.IsNullOrWhiteSpace(outcome.DownloadedFilePath) && File.Exists(outcome.DownloadedFilePath))
+                {
+                    try
+                    {
+                        Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{outcome.DownloadedFilePath}\"")
+                        {
+                            UseShellExecute = true
+                        });
+                    }
+                    catch
+                    {
+                        // 忽略
+                    }
+                }
+                ShowBanner($"已下载新版 {release.TagName}，请在打开的文件夹中手动替换");
+            }
+        }
+        catch (Exception ex)
+        {
+            UpdateState = new AppUpdateState(UpdateStage.Failed, Release: release, Message: ex.Message);
+            ShowBanner($"自动更新失败：{ex.Message}");
+        }
+    }
+
+    public void SkipAvailableUpdate()
+    {
+        if (UpdateState.Release is { } rel)
+        {
+            _settings.SkippedUpdateVersion = rel.Version.ToString();
+            AppSettingsStore.Save(_settings);
+            OnPropertyChanged(nameof(HasUnignoredUpdate));
+            OnPropertyChanged(nameof(ShouldShowUpdateBanner));
+            ShowBanner($"已忽略 {rel.TagName}，可在设置中随时重新检查");
+        }
+    }
+
+    public void OpenReleasePage()
+    {
+        var uri = UpdateState.Release?.ReleasePageUri ?? UpdateReleaseParser.ReleasesPageUri;
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
         }
         catch
         {

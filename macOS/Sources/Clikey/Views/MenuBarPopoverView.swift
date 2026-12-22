@@ -139,6 +139,31 @@ struct MenuBarPopoverView: View {
 
             // 快捷操作按钮
             VStack(spacing: 8) {
+                if appState.hasUnignoredUpdate, let release = appState.updateState.availableRelease {
+                    Button {
+                        NSApp.setActivationPolicy(.regular)
+                        NSApp.activate(ignoringOtherApps: true)
+                        openWindow(id: "dashboard")
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.down.circle.fill")
+                            Text("发现新版本 \(release.tagName) · 前往更新")
+                                .font(.caption.weight(.semibold))
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .foregroundStyle(palette.accentColor)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(palette.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.11))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 Button {
                     NSApp.setActivationPolicy(.regular)
                     NSApp.activate(ignoringOtherApps: true)
